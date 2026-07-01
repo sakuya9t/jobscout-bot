@@ -29,7 +29,7 @@ const routes: RouteRecordRaw[] = [
       { path: "", redirect: "/app/jobs" },
       { path: "jobs", component: JobsView, meta: { title: "Job lists", subtitle: "Latest ranked positions from your scans" } },
       { path: "applications", component: ApplicationHistoryView, meta: { title: "Application history", subtitle: "Every position you’ve marked as applied" } },
-      { path: "search", component: SearchView, meta: { title: "Search for Job", subtitle: "Look up a posting by its URL in your job list" } },
+      { path: "search", component: SearchView, meta: { title: "Check a Job URL", subtitle: "Look up a posting by its URL in your job list" } },
       { path: "resume", component: ResumeView, meta: { title: "Resume", subtitle: "Current resume used for matching" } },
       { path: "profile", component: ProfileView, meta: { title: "Profile", subtitle: "Reusable application details" } },
       { path: "companies", component: CompaniesView, meta: { title: "Companies", subtitle: "Career sites included in each scan" } },
