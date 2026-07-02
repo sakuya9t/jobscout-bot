@@ -170,6 +170,20 @@ ERROR_MODEL = "error"
 # background drain terminates.
 EXCLUDED_MODEL = "excluded"
 
+# Literal a scored verdict used to store as its "reasoning" when the model returned a
+# valid score but omitted the reasoning text (cheap models drift even under the forced
+# schema). Such a pair settles like any real score, so it was never refilled — the
+# placeholder stuck permanently. No longer written (see _loose_verdict / _persist_score_result);
+# still recognized so legacy rows carrying it aren't mistaken for a genuine reasoning.
+_LEGACY_NO_REASONING = "Re-scored against this posting."
+
+
+def _has_real_reasoning(text: str | None) -> bool:
+    """True when ``text`` is a genuine model reasoning — non-blank and not the legacy
+    'no reasoning' placeholder. Decides whether an omitted-reasoning (re)score may keep
+    the pair's existing summary instead of blanking it."""
+    return bool(text and text.strip() and text.strip() != _LEGACY_NO_REASONING)
+
 
 _MAX_REPORTED_ERRORS = 5
 # Two per-user locks with distinct jobs (see plan): the SCRAPE lock (held briefly)
@@ -541,12 +555,23 @@ def _persist_score_result(
     already scored this pair. Upserts, so a successful retry converts the pair's error
     marker into this real result (and resets its retry counter)."""
     _apply_llm_salary(pos, verdict)  # position-level pay range, refined from the full JD
+    # The model sometimes returns a valid score but no reasoning text (schema drift). Rather
+    # than settle the pair with a meaningless placeholder that never gets refilled, keep the
+    # prior summary when this pair already had a genuine one; otherwise store "" so the UI
+    # honestly shows no summary line. Only the reasoning is preserved — score/strengths/gaps
+    # still reflect this fresh verdict.
+    reasoning = verdict.reasoning
+    if not reasoning:
+        prior = _existing_match(db, user, resume, interest, pos)
+        if prior is not None and prior.model not in (ERROR_MODEL, EXCLUDED_MODEL) \
+                and _has_real_reasoning(prior.reasoning):
+            reasoning = prior.reasoning
     return _upsert_match(
         db, user, resume, interest, pos,
         passed_filter=verdict.matches_requirements,
         match_score=verdict.match_score,
         win_probability=verdict.win_probability,
-        reasoning=verdict.reasoning,
+        reasoning=reasoning,
         strengths=json.dumps(verdict.strengths),
         gaps=json.dumps(verdict.gaps),
         score_breakdown=json.dumps([s.model_dump() for s in verdict.score_breakdown]),
@@ -1257,8 +1282,12 @@ def _loose_verdict(data) -> MatchVerdict | None:
     if not isinstance(mr, bool):
         mr = raw_score > 0  # infer the verdict flag from the score when the model omits it
     reasoning = data.get("reasoning")
-    if not isinstance(reasoning, str) or not reasoning.strip():
-        reasoning = "Re-scored against this posting."
+    # An omitted/blank reasoning becomes "" here, NOT a placeholder. _persist_score_result
+    # then keeps the pair's prior summary rather than overwriting a good one (the failure
+    # the user hit: a drifty re-score wiped the reasoning and settled), or leaves it blank
+    # so the UI simply shows no summary line — a bare "Re-scored against this posting." was
+    # misleading noise that then never got refilled.
+    reasoning = reasoning.strip() if isinstance(reasoning, str) else ""
     breakdown = _loose_breakdown(data.get("score_breakdown"))
     # Headline = deterministic weighted average of the rubric aspects when the breakdown is
     # complete enough to trust; otherwise the model's own (volatile) number. This is what
@@ -1269,7 +1298,7 @@ def _loose_verdict(data) -> MatchVerdict | None:
             matches_requirements=mr,
             match_score=score,
             win_probability=_clamp_score(data.get("win_probability"), 0),
-            reasoning=reasoning.strip(),
+            reasoning=reasoning,  # already stripped; "" when the model gave none
             strengths=_str_list(data.get("strengths")),
             gaps=_str_list(data.get("gaps")),
             score_breakdown=breakdown,

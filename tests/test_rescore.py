@@ -83,6 +83,22 @@ class EmptyClient:
         return {"reasoning": "hmm"}
 
 
+class NoReasoningClient:
+    """Returns a valid score (with strengths/gaps/breakdown) but NO ``reasoning`` field —
+    the drift the user hit on prod: the pair used to settle with a 'Re-scored against this
+    posting.' placeholder that never got refilled. The re-score must keep the pair's prior
+    summary instead."""
+
+    model = "fake-noreason"
+
+    def chat_json(self, system, user, schema, temperature=0.2, seed=None):
+        return {
+            "matches_requirements": True, "match_score": 91, "win_probability": 60,
+            "strengths": ["Python"], "gaps": [],
+            "score_breakdown": [{"label": "Skills", "score": 91, "rationale": "Strong."}],
+        }
+
+
 def test_score_one_schema_forces_supplementary_arrays():
     """The re-score constrains the model to emit strengths/gaps/score_breakdown (the
     plain schema leaves them optional, so the model skips them and Winning/Risks come
@@ -143,6 +159,12 @@ def test_loose_verdict_tolerates_drift_and_rejects_empty():
     assert vb.strengths == ["You ship Python"] and vb.gaps == ["No Kubernetes"]
     labels = {b.label: b.score for b in vb.score_breakdown}
     assert labels == {"Skills": 100, "Seniority": 0}  # bad item dropped, others kept
+    # An omitted/blank reasoning yields "" — NOT the old 'Re-scored against this posting.'
+    # placeholder. The persist layer then keeps the pair's prior summary or leaves it blank.
+    vnr = matcher._loose_verdict({"match_score": 80, "win_probability": 40, "strengths": ["Py"]})
+    assert vnr is not None and vnr.reasoning == ""
+    vblank = matcher._loose_verdict({"match_score": 80, "reasoning": "   "})
+    assert vblank is not None and vblank.reasoning == ""
     # No usable score (or not even a dict) → None, so the caller keeps the prior result.
     assert matcher._loose_verdict({}) is None
     assert matcher._loose_verdict({"reasoning": "no score"}) is None
@@ -232,7 +254,8 @@ def test_scoring_call_uses_deterministic_options():
     assert captured["seed"] == matcher.settings.score_seed
 
 
-def _seed(db, *, score: int = 88, passed: bool = True, model: str = "fake-old") -> tuple[int, int]:
+def _seed(db, *, score: int = 88, passed: bool = True, model: str = "fake-old",
+          reasoning: str = "old reasoning") -> tuple[int, int]:
     """A user with an active resume + interest and ONE position already carrying a
     MatchResult, so a re-score has an existing row to overwrite."""
     user = models.User(email="r@x.com", hashed_password="h")
@@ -258,7 +281,7 @@ def _seed(db, *, score: int = 88, passed: bool = True, model: str = "fake-old") 
     db.flush()
     db.add(models.MatchResult(
         user_id=user.id, position_id=pos.id, resume_id=resume.id, interest_id=interest.id,
-        passed_filter=passed, match_score=score, win_probability=40, reasoning="old reasoning",
+        passed_filter=passed, match_score=score, win_probability=40, reasoning=reasoning,
         strengths=json.dumps(["old strength"]), gaps=json.dumps(["old gap"]),
         score_breakdown=json.dumps([]), model=model, attempts=0,
     ))
@@ -343,6 +366,38 @@ def test_rescore_keeps_prior_score_on_empty_response():
     with session_scope() as db:
         m = _matches(db, pid)[0]
         assert m.match_score == 88 and m.model == "fake-old"  # untouched
+
+
+def test_rescore_preserves_prior_reasoning_when_model_omits_it():
+    """The reported bug: a re-score whose model drops the reasoning text must NOT overwrite
+    the pair's good summary with a placeholder (which then settled and never refilled). The
+    fresh score/strengths land; the prior reasoning is kept."""
+    with session_scope() as db:
+        uid, pid = _seed(db, score=40, reasoning="You have deep ranking experience.")
+    with session_scope() as db:
+        res = matcher.rescore_position(db, db.get(models.User, uid), db.get(models.Position, pid),
+                                       client=NoReasoningClient())
+        assert res.scored == 1 and not res.errors
+    with session_scope() as db:
+        m = _matches(db, pid)[0]
+        assert m.match_score == 91 and json.loads(m.strengths) == ["Python"]  # fresh verdict landed
+        assert m.reasoning == "You have deep ranking experience."             # prior summary kept
+        assert m.reasoning != matcher._LEGACY_NO_REASONING
+
+
+def test_rescore_blanks_legacy_placeholder_when_model_omits_reasoning():
+    """A pair whose only prior 'reasoning' is the legacy placeholder isn't a genuine summary
+    to preserve, so an omitted-reasoning re-score leaves it blank (the UI then shows no
+    summary line) rather than perpetuating the placeholder."""
+    with session_scope() as db:
+        uid, pid = _seed(db, score=40, reasoning=matcher._LEGACY_NO_REASONING)
+    with session_scope() as db:
+        res = matcher.rescore_position(db, db.get(models.User, uid), db.get(models.Position, pid),
+                                       client=NoReasoningClient())
+        assert res.scored == 1 and not res.errors
+    with session_scope() as db:
+        m = _matches(db, pid)[0]
+        assert m.match_score == 91 and m.reasoning == ""
 
 
 def test_rescore_requires_active_resume():
