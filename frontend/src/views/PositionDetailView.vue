@@ -92,7 +92,8 @@
         <div class="surface">
           <h2>AI application kit</h2>
           <p class="muted">A tailored cover letter, a revised resume, what this role is looking for, and draft
-            answers to its likely application questions — generated from your resume and this posting.</p>
+            answers to its application questions — generated from your resume and this posting. On supported
+            boards we pull the posting's real application questions; otherwise we surface the ones it's likely to ask.</p>
           <div class="kit-controls">
             <button type="button" :disabled="detail.removed || kitGenerating" @click="onGenerate">
               {{ kitGenerating ? "Generating…" : kit ? "Regenerate" : "Generate application kit" }}
@@ -116,7 +117,10 @@
             <div v-if="kit.open_questions.length" class="section-gap">
               <h3>Application questions</h3>
               <div v-for="(q, i) in kit.open_questions" :key="i" class="qa">
-                <div class="q">{{ q.question }}</div>
+                <div class="q">
+                  {{ q.question }}
+                  <span v-if="q.source === 'form'" class="pill verified qtag" title="Fetched from this posting's real application form">From the application</span>
+                </div>
                 <div v-if="q.advice" class="advice">{{ q.advice }}</div>
                 <DocBlock v-if="q.suggested_answer" :text="q.suggested_answer" />
               </div>
@@ -343,6 +347,8 @@ h2 { margin: 0 0 4px; }
 .qa { border-top: 1px solid var(--line); padding: 14px 0; }
 .qa:first-child { border-top: 0; }
 .qa .q { font-weight: 700; }
+.pill.verified { background: var(--bg-badge-success); color: var(--text-success); }
+.qtag { margin-left: 8px; font-size: 11px; padding: 2px 8px; font-weight: 600; vertical-align: middle; }
 .qa .advice, .advice { color: var(--muted); font-size: 13px; margin: 6px 0; }
 .doc { background: var(--bg-input, var(--surface-soft)); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px 14px; margin-top: 8px; }
 .doc-bar { display: flex; justify-content: flex-end; gap: 8px; margin-bottom: 6px; }

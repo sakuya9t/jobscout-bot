@@ -2,6 +2,21 @@
 
 Project-level infrastructure history, newest first. Concise by design — see git for detail.
 
+## 2026-07 — Real application questions in the kit + agent-dedicated accounts
+- The application kit's "Application questions" were LLM-*guessed*. For **Greenhouse**
+  boards (Anthropic, xAI, Databricks, DeepMind, Airbnb, Jane Street, Waymo, Robinhood,
+  and any custom greenhouse company) the kit now fetches the posting's **real** form
+  questions — `GET boards-api.greenhouse.io/v1/boards/{token}/jobs/{id}?questions=true`,
+  filtered to genuine free-response essays — and the model only drafts advice + an answer
+  for each. New `app/services/application_form.py` (best-effort, reuses the scraper's HTTP
+  layer; falls back to inferred questions on any other ATS or failure). Each stored
+  question carries `source` (`form`/`inferred`); the detail page badges the real ones
+  "From the application". This is the public read-side seed of `ai-working-docs/autoapply`.
+- Reframed the company "Application account" section: a prominent **"Create an
+  agent-dedicated account"** button to the registration portal, fields relabeled
+  "Agent-dedicated username/password", and copy that asks for a *separate* account for the
+  agent rather than the user's personal login (credentials stay Fernet-encrypted).
+
 ## 2026-06 — Admin CLI ergonomics for the deployed console
 - Added a committed, executable `./jobscout` wrapper that execs `python -m app.cli` from
   the repo root — so admin commands run on the DigitalOcean App Platform console (or

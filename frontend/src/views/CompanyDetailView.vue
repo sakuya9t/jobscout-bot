@@ -41,19 +41,22 @@
             </div>
           </template>
           <template v-else>
-            <p class="muted">{{ detail.name }} requires a registered account to submit an application. Save the credentials you
-              apply with — they're <b>encrypted</b> before storage and reused for auto-apply.</p>
+            <p class="note">{{ detail.name }} requires an account to submit an application. Create a
+              <b>separate account dedicated to the agent</b> — don't reuse your personal login — then save its
+              credentials here. They're <b>encrypted</b> before storage and used only to apply on your behalf.</p>
+            <a v-if="detail.account_portal_url" class="create-account" :href="detail.account_portal_url"
+               target="_blank" rel="noopener noreferrer">Create an agent-dedicated account ↗</a>
             <div class="field">
               <label for="acPortal">Application portal URL</label>
               <input id="acPortal" v-model="form.portal_url" type="text" placeholder="https://…" />
             </div>
             <div class="row">
               <div class="field">
-                <label for="acUser">Username / email</label>
-                <input id="acUser" v-model="form.username" type="text" autocomplete="off" placeholder="you@example.com" />
+                <label for="acUser">Agent-dedicated username</label>
+                <input id="acUser" v-model="form.username" type="text" autocomplete="off" placeholder="the account you created for the agent" />
               </div>
               <div class="field">
-                <label for="acPass">Password</label>
+                <label for="acPass">Agent-dedicated password</label>
                 <input id="acPass" v-model="form.password" type="password" autocomplete="new-password" :placeholder="pwPlaceholder" />
               </div>
             </div>
@@ -94,7 +97,7 @@ const statusOk = ref(false);
 const busy = ref(false);
 
 const pwPlaceholder = computed(() =>
-  detail.value?.account_has_password ? "A password is saved — leave blank to keep it" : "Password for the application portal",
+  detail.value?.account_has_password ? "A password is saved — leave blank to keep it" : "Password for the agent-dedicated account",
 );
 
 function syncForm(d: CompanyDetailOut): void {
@@ -170,6 +173,13 @@ h2 { margin: 0 0 8px; }
 .head-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
 .meta { margin-top: 6px; font-size: 13px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .note { color: var(--muted); font-size: 14px; line-height: 20px; }
+.create-account {
+  display: inline-flex; align-items: center; gap: 8px; margin-top: 12px;
+  min-height: 40px; padding: 10px 18px; border-radius: 8px;
+  border: 1px solid var(--border-default); background: transparent;
+  color: var(--text-heading); font: 600 14px/20px var(--font-sans); text-decoration: none;
+}
+.create-account:hover { background: var(--bg-input-hover); }
 .field { display: grid; gap: 6px; margin-top: 12px; }
 .field > label { font-size: 13px; color: var(--muted); }
 .row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }

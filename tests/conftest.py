@@ -29,6 +29,22 @@ from app.services import llm_log, scoring_log  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
+def no_live_form_fetch(monkeypatch):
+    """Kit generation fetches a posting's real application questions over HTTP for
+    Greenhouse boards, and the seeded test company is a greenhouse board. Block that
+    network call suite-wide by failing the HTTP fetch — ``fetch_form_questions``
+    swallows the error and falls back to inferred questions, so no test hits the live
+    API. Tests that drive the fetcher (test_application_form.py) or the real-form path
+    set their own ``_fetch_json`` / ``fetch_form_questions`` stub, which overrides this."""
+    from app.services import application_form
+
+    def _blocked(url):
+        raise RuntimeError(f"network disabled in tests: {url}")
+
+    monkeypatch.setattr(application_form, "_fetch_json", _blocked)
+
+
+@pytest.fixture(autouse=True)
 def fresh_db():
     """Drop + recreate all tables around each test for isolation."""
     Base.metadata.drop_all(engine)

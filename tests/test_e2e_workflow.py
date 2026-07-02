@@ -28,8 +28,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
-from app.services import evaluator, kit_worker, matcher, rescore_worker
+from app.services import application_form, evaluator, kit_worker, matcher, rescore_worker
 from app.services import scraper as scraper_mod
+from app.services.application_form import FormQuestion
 
 
 # ── One fake that models "the LLM" for the whole workflow ─────────────────────
@@ -115,6 +116,8 @@ def e2e_env(monkeypatch):
     monkeypatch.setattr(
         "app.services.llm.clients_for_user", lambda db, user: (FakeLLM(), FakeLLM())
     )
+    # (The real Greenhouse form-question fetch is stubbed to None suite-wide by the
+    # ``no_live_form_fetch`` conftest fixture; the form-path test overrides it.)
     kit_kicks: list[tuple[int, int]] = []
     monkeypatch.setattr(
         kit_worker, "ensure_generating", lambda uid, pid: kit_kicks.append((uid, pid))
@@ -266,6 +269,31 @@ def test_position_detail_then_generate_kit(e2e_env):
         assert body["status"] == "ok"
         assert body["cover_letter"] and body["revised_resume"]
         assert body["looking_for"] and body["open_questions"]
+        # No real form fetched here → the questions are the model's inferred ones.
+        assert all(q["source"] == "inferred" for q in body["open_questions"])
+
+
+def test_kit_uses_real_form_questions(e2e_env, monkeypatch):
+    """When the posting's real application questions are fetched (Greenhouse), the kit
+    shows those exact questions (verbatim, in order, source='form') and the model only
+    supplies the advice/answers — even if it rewords or drops some."""
+    real = [FormQuestion("Why do you want to work at Acme?", True),
+            FormQuestion("Describe the hardest bug you've shipped a fix for.", False)]
+    monkeypatch.setattr(application_form, "fetch_form_questions", lambda company, position: real)
+    with TestClient(app) as c:
+        _onboard(c)
+        _scan_and_score(c)
+        uid = c.get("/api/auth/me").json()["id"]
+        pid = _latest(c, category="matching")["items"][0]["position_id"]
+
+        assert c.post(f"/api/positions/{pid}/kit").status_code == 202
+        kit_worker._run(uid, pid)
+        body = c.get(f"/api/positions/{pid}/kit").json()
+
+        assert body["status"] == "ok"
+        qs = body["open_questions"]
+        assert [q["question"] for q in qs] == [r.label for r in real]  # verbatim, in order
+        assert all(q["source"] == "form" for q in qs)
 
 
 def test_position_detail_rescore_refreshes_score(e2e_env, monkeypatch):

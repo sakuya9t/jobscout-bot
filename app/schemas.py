@@ -502,12 +502,15 @@ class ApplicationHistoryPageOut(BaseModel):
 
 # ── Application kit (per-position detail page) ───────────────────────────────
 class OpenQuestionOut(BaseModel):
-    """One open application question the LLM detected for a posting, with how to
-    approach it and a draft answer grounded in the candidate's resume."""
+    """One open application question for a posting, with how to approach it and a
+    draft answer grounded in the candidate's resume. ``source`` is "form" when the
+    question was fetched from the posting's real application form (verified) or
+    "inferred" when the LLM guessed it (the fallback for boards we can't read)."""
 
     question: str
     advice: str = ""
     suggested_answer: str = ""
+    source: str = "inferred"
 
 
 class ApplicationKitOut(BaseModel):

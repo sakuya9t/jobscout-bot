@@ -229,6 +229,8 @@ export interface OpenQuestionOut {
   question: string;
   advice: string;
   suggested_answer: string;
+  /** "form" = fetched from the real application form; "inferred" = LLM-guessed. */
+  source: string;
 }
 
 /** app/schemas.py :: ApplicationKitOut — the generated (or in-progress) kit. */

@@ -19,7 +19,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..models import ApplicationKit, Interest, MatchResult, Position, Resume, User
-from . import llm
+from . import application_form, llm
+from .application_form import FormQuestion
 from .ollama_client import OllamaClient, OllamaError
 
 log = logging.getLogger(__name__)
@@ -72,6 +73,24 @@ ANALYSIS_SYSTEM = (
     "approach it), and `suggested_answer` (a concrete first-person draft grounded "
     "in the resume, 3-6 sentences). Be specific and truthful — never invent "
     "experience the resume does not support."
+)
+
+# Variant used when we fetched the posting's REAL application questions (Greenhouse,
+# via ``application_form``): the model no longer guesses which questions to answer —
+# it answers the exact ones we supply, in order.
+ANALYSIS_SYSTEM_QUESTIONS = (
+    "You are an expert career coach and technical recruiter helping a candidate "
+    "apply to ONE specific job. Read the candidate's resume, the job posting, and the "
+    "EXACT list of application questions this posting's form asks. Return JSON with "
+    "two fields.\n"
+    "`looking_for`: 4-8 concise bullet strings naming the most important things this "
+    "employer wants — must-have skills, experience, responsibilities, and qualities.\n"
+    "`open_questions`: answer EACH provided application question, in the SAME order, "
+    "with no additions and no omissions. For each, set `question` to the exact "
+    "question text as given, `advice` (2-3 sentences on how to approach it), and "
+    "`suggested_answer` (a concrete first-person draft grounded in the resume, 3-6 "
+    "sentences). Be specific and truthful — never invent experience the resume does "
+    "not support."
 )
 
 COVER_LETTER_SYSTEM = (
@@ -145,6 +164,48 @@ def _analysis_prompt(resume: Resume, interest: Interest | None, pos: Position, c
         "## RESUME\n" + resume.content_text[:_RESUME_CHARS] + "\n\n"
         "## JOB POSTING\n" + _posting_block(pos, company_name) + "\n"
     )
+
+
+def _analysis_prompt_with_questions(
+    resume: Resume, interest: Interest | None, pos: Position, company_name: str,
+    real_questions: list[FormQuestion],
+) -> str:
+    """The analysis prompt plus the posting's real application questions, so the
+    model answers those exact questions instead of guessing which to answer."""
+    listed = "\n".join(f"{i + 1}. {q.label}" for i, q in enumerate(real_questions))
+    return (
+        _analysis_prompt(resume, interest, pos, company_name)
+        + "\n## APPLICATION QUESTIONS (the EXACT questions this posting's application "
+          "form asks — answer each, in this order)\n" + listed + "\n"
+    )
+
+
+def _norm_question(text: str) -> str:
+    """Loose key for matching a model answer back to a real question (case- and
+    punctuation-insensitive), so a reorder or trivial reword still lines up."""
+    return "".join(ch for ch in text.lower() if ch.isalnum())
+
+
+def _form_questions_payload(
+    real_questions: list[FormQuestion], generated: list[GeneratedQuestion]
+) -> list[dict]:
+    """Build the stored ``open_questions`` from the REAL form questions, pulling each
+    answer from the model's output (matched by text, else by position). The question
+    text is always the form's, so a model reword/drop can't corrupt what we show;
+    ``source='form'`` marks these as verified from the application."""
+    by_text = {}
+    for g in generated:
+        by_text.setdefault(_norm_question(g.question), g)
+    out: list[dict] = []
+    for i, rq in enumerate(real_questions):
+        g = by_text.get(_norm_question(rq.label)) or (generated[i] if i < len(generated) else None)
+        out.append({
+            "question": rq.label,
+            "advice": g.advice if g else "",
+            "suggested_answer": g.suggested_answer if g else "",
+            "source": "form",
+        })
+    return out
 
 
 def _writing_prompt(
@@ -244,13 +305,29 @@ def generate(
     company_name = position.company.name if position.company else "the company"
     interest = match.interest if (match := _best_match(db, user, position)) else None
 
+    # Best-effort: the posting's REAL application questions (Greenhouse only). When we
+    # have them the model answers those exact questions; otherwise it infers likely ones.
+    real_questions = application_form.fetch_form_questions(position.company, position)
+
     try:
-        # 1) Structured analysis: what the role wants + its open questions.
-        raw = client.chat_json(ANALYSIS_SYSTEM, _analysis_prompt(resume, interest, position, company_name),
-                               ANALYSIS_SCHEMA)
-        analysis = _parse_analysis(raw)
+        # 1) Structured analysis: what the role wants + its open questions. When we
+        # fetched the real form questions, answer those verbatim (source='form');
+        # otherwise fall back to the model's inferred questions (source='inferred').
+        if real_questions:
+            raw = client.chat_json(
+                ANALYSIS_SYSTEM_QUESTIONS,
+                _analysis_prompt_with_questions(resume, interest, position, company_name, real_questions),
+                ANALYSIS_SCHEMA,
+            )
+            analysis = _parse_analysis(raw)
+            open_questions = _form_questions_payload(real_questions, analysis.open_questions)
+        else:
+            raw = client.chat_json(ANALYSIS_SYSTEM, _analysis_prompt(resume, interest, position, company_name),
+                                   ANALYSIS_SCHEMA)
+            analysis = _parse_analysis(raw)
+            open_questions = [{**q.model_dump(), "source": "inferred"} for q in analysis.open_questions]
         kit.looking_for = json.dumps(analysis.looking_for)
-        kit.open_questions = json.dumps([q.model_dump() for q in analysis.open_questions])
+        kit.open_questions = json.dumps(open_questions)
         db.commit()
 
         looking_for = analysis.looking_for
