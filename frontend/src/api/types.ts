@@ -122,11 +122,21 @@ export interface TelegramConfigOut {
   linked: boolean;
   chat_id: string | null;
   link_code: string | null;
+  // Message subscriptions — which Telegram notifications the user receives.
+  notify_new_match: boolean;
+  notify_auto_apply: boolean;
+  notify_weekly_report: boolean;
+  notify_security: boolean;
 }
 
 export interface TelegramConfigIn {
   // Omit/blank to keep the saved token; a non-empty value replaces it.
   bot_token?: string | null;
+  // Message subscriptions — omit a flag to leave it unchanged.
+  notify_new_match?: boolean;
+  notify_auto_apply?: boolean;
+  notify_weekly_report?: boolean;
+  notify_security?: boolean;
 }
 
 export interface TelegramActionResult {

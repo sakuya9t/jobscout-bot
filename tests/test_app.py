@@ -421,6 +421,63 @@ def test_old_password_still_works_while_temp_outstanding_and_never_forces_change
         assert c.get("/api/interests").status_code == 200
 
 
+def test_telegram_message_subscriptions_roundtrip():
+    """The four notify_* subscriptions default on, a partial PUT only touches the flags
+    it sends (leaving the others — and the saved bot token — untouched)."""
+    with TestClient(app) as c:
+        h = {"Authorization": f"Bearer {_register(c, 'subs@x.com').json()['access_token']}"}
+
+        cfg = c.get("/api/telegram-config", headers=h).json()
+        assert (cfg["notify_new_match"], cfg["notify_auto_apply"],
+                cfg["notify_weekly_report"], cfg["notify_security"]) == (True, True, True, True)
+
+        # Partial save flips two flags; the untouched two stay on.
+        cfg = c.put("/api/telegram-config", headers=h,
+                    json={"notify_new_match": False, "notify_security": False}).json()
+        assert cfg["notify_new_match"] is False and cfg["notify_security"] is False
+        assert cfg["notify_auto_apply"] is True and cfg["notify_weekly_report"] is True
+
+        # A token-only save must not reset the toggles.
+        cfg = c.put("/api/telegram-config", headers=h, json={"bot_token": "bot-xyz"}).json()
+        assert cfg["has_token"] is True
+        assert cfg["notify_new_match"] is False and cfg["notify_security"] is False
+
+
+def test_change_password_security_alert_is_gated(monkeypatch):
+    """Changing the password sends a security alert only when notify_security is on;
+    the temp-password recovery channel is never gated by it (so an unsubscribed user
+    can't lock themselves out of forgot-password)."""
+    import app.services.telegram_bot as tg
+    alerts, temps = [], []
+    monkeypatch.setattr(tg, "send_message",
+                        lambda token, chat_id, text: alerts.append(text) or True)
+    monkeypatch.setattr(tg, "send_temp_password",
+                        lambda user, temp: temps.append(temp) or True)
+    with TestClient(app) as c:
+        h = {"Authorization": f"Bearer {_register(c, 'sec@x.com').json()['access_token']}"}
+        uid = _uid_by_email("sec@x.com")
+        _link_telegram(uid)
+
+        # Unsubscribed -> a password change sends no alert.
+        c.put("/api/telegram-config", headers=h, json={"notify_security": False})
+        assert c.post("/api/auth/change-password", headers=h,
+                      json={"current_password": "secret123", "new_password": "brandnew1"}
+                      ).status_code == 200
+        assert alerts == []
+
+        # Re-subscribed -> the next change alerts the linked chat.
+        c.put("/api/telegram-config", headers=h, json={"notify_security": True})
+        assert c.post("/api/auth/change-password", headers=h,
+                      json={"current_password": "brandnew1", "new_password": "another12"}
+                      ).status_code == 200
+        assert alerts and "security alert" in alerts[-1].lower()
+
+        # Recovery is independent of the subscription: forgot-password still delivers.
+        c.put("/api/telegram-config", headers=h, json={"notify_security": False})
+        c.post("/api/auth/forgot-password", json={"email": "sec@x.com"})
+        assert len(temps) == 1
+
+
 def test_set_new_password_requires_session_and_forced_state():
     """set-new-password needs a valid session (401 without one) and only applies while
     the forced-change flag is set (400 otherwise); the complexity rule still runs."""

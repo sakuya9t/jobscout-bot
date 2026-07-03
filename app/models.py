@@ -51,6 +51,18 @@ class User(Base):
     telegram_chat_id: Mapped[str | None] = mapped_column(String(64), index=True)
     telegram_link_code: Mapped[str | None] = mapped_column(String(32), index=True)
 
+    # Message subscriptions: which Telegram notifications the user wants. Opt-out
+    # (default on) so linking a bot preserves today's behaviour. Only
+    # ``notify_security`` currently gates a live send (deliberate password changes;
+    # see routers/auth.py). The other three are stored preferences the new-match,
+    # auto-apply, and weekly-report flows will honour as each is wired up. Auto-migrated
+    # by db._reconcile_schema — a scalar default renders ``DEFAULT TRUE`` into the
+    # ADD COLUMN DDL, backfilling existing rows.
+    notify_new_match: Mapped[bool] = mapped_column(Boolean, default=True)
+    notify_auto_apply: Mapped[bool] = mapped_column(Boolean, default=True)
+    notify_weekly_report: Mapped[bool] = mapped_column(Boolean, default=True)
+    notify_security: Mapped[bool] = mapped_column(Boolean, default=True)
+
     resumes: Mapped[list[Resume]] = relationship(back_populates="user", cascade="all, delete-orphan")
     # Custom (user-owned) companies only; preset companies are global (user_id NULL)
     # and followed via ``subscriptions``.

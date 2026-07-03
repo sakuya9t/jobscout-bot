@@ -107,6 +107,22 @@ def send_temp_password(user: User, temp_password: str) -> bool:
     return send_message(user.telegram_bot_token, user.telegram_chat_id, text)
 
 
+def send_security_alert(user: User, event: str) -> bool:
+    """Notify the user's linked Telegram chat about a security-sensitive account event
+    (e.g. a password change). Returns False (sending nothing) when the user has no linked
+    channel. Callers gate this on the user's ``notify_security`` subscription — this
+    function only handles delivery, so the ``notify_security`` check stays visible at the
+    call site alongside the event it describes."""
+    if not (user.telegram_bot_token and user.telegram_chat_id):
+        return False
+    text = (
+        "<b>JobScout — security alert</b>\n\n"
+        f"{html.escape(event)}\n\n"
+        "If this wasn't you, reset your password immediately."
+    )
+    return send_message(user.telegram_bot_token, user.telegram_chat_id, text)
+
+
 def get_bot_username(token: str) -> tuple[bool, str]:
     """Validate a bot token via getMe. Returns ``(ok, username)`` on success or
     ``(False, reason)`` when the token is bad / Telegram is unreachable — used by

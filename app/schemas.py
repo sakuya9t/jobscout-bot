@@ -232,11 +232,23 @@ class TelegramConfigOut(BaseModel):
     linked: bool
     chat_id: str | None = None
     link_code: str | None = None
+    # Message subscriptions (see models.User.notify_*); always echoed so the UI can
+    # render each toggle's current state.
+    notify_new_match: bool = True
+    notify_auto_apply: bool = True
+    notify_weekly_report: bool = True
+    notify_security: bool = True
 
 
 class TelegramConfigIn(BaseModel):
     # Optional: omit/leave blank to keep the saved token; a non-empty value replaces it.
     bot_token: str | None = None
+    # Message subscriptions: omit a flag to leave it unchanged (only non-null values
+    # are applied), so a partial save can't silently reset a toggle.
+    notify_new_match: bool | None = None
+    notify_auto_apply: bool | None = None
+    notify_weekly_report: bool | None = None
+    notify_security: bool | None = None
 
     @field_validator("bot_token")
     @classmethod

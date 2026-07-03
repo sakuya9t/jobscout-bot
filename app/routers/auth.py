@@ -215,6 +215,12 @@ def change_password(
         )
     user.hashed_password = hash_password(payload.new_password)
     db.commit()
+    # Security alert: tell the user their password just changed so an unauthorized
+    # rotation is noticed. Gated by the notify_security subscription; forgot-password's
+    # temp-password delivery is intentionally not gated here — it's the recovery channel
+    # itself, and inherently notifies the user the reset was requested.
+    if user.notify_security:
+        telegram_bot.send_security_alert(user, "Your account password was just changed.")
     return {"ok": True}
 
 

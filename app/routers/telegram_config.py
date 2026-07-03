@@ -29,7 +29,20 @@ def _current(db: Session, user: User) -> TelegramConfigOut:
         linked=bool(user.telegram_chat_id),
         chat_id=user.telegram_chat_id,
         link_code=user.telegram_link_code,
+        notify_new_match=user.notify_new_match,
+        notify_auto_apply=user.notify_auto_apply,
+        notify_weekly_report=user.notify_weekly_report,
+        notify_security=user.notify_security,
     )
+
+
+# The per-message subscription flags shared by the payload and the User model.
+_NOTIFY_FIELDS = (
+    "notify_new_match",
+    "notify_auto_apply",
+    "notify_weekly_report",
+    "notify_security",
+)
 
 
 @router.get("", response_model=TelegramConfigOut)
@@ -45,10 +58,16 @@ def update_telegram_config(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Save the user's bot token. ``bot_token`` is optional: a non-empty value
-    replaces the stored token; omitting/blanking it keeps the existing one."""
+    """Save the user's bot token and message subscriptions. ``bot_token`` is optional:
+    a non-empty value replaces the stored token; omitting/blanking it keeps the existing
+    one. Each ``notify_*`` flag is likewise only applied when present, so a partial save
+    (e.g. just the token) leaves the other toggles untouched."""
     if payload.bot_token is not None:  # blank -> keep the existing token
         user.telegram_bot_token = payload.bot_token
+    for field in _NOTIFY_FIELDS:
+        value = getattr(payload, field)
+        if value is not None:  # omitted -> keep the current subscription
+            setattr(user, field, value)
     db.commit()
     return _current(db, user)
 

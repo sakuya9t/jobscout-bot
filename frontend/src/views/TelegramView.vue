@@ -27,6 +27,43 @@
           </template>
         </div>
 
+        <fieldset class="subs">
+          <legend>Message subscriptions</legend>
+          <p class="muted hint">Choose which Telegram messages this bot sends you. Saved with the form.</p>
+
+          <label class="sub">
+            <input type="checkbox" v-model="subs.notify_new_match" :disabled="busy" />
+            <span class="sub-text">
+              <span class="sub-title">New job match alerts</span>
+              <span class="muted hint">When a newly posted job matches one of your interests above its score threshold.</span>
+            </span>
+          </label>
+
+          <label class="sub">
+            <input type="checkbox" v-model="subs.notify_auto_apply" :disabled="busy" />
+            <span class="sub-text">
+              <span class="sub-title">Auto application alerts</span>
+              <span class="muted hint">When an application is submitted automatically on your behalf.</span>
+            </span>
+          </label>
+
+          <label class="sub">
+            <input type="checkbox" v-model="subs.notify_weekly_report" :disabled="busy" />
+            <span class="sub-text">
+              <span class="sub-title">Weekly report</span>
+              <span class="muted hint">A weekly summary of the positions you applied to.</span>
+            </span>
+          </label>
+
+          <label class="sub">
+            <input type="checkbox" v-model="subs.notify_security" :disabled="busy" />
+            <span class="sub-text">
+              <span class="sub-title">Security alerts</span>
+              <span class="muted hint">When your password is changed or a password reset is requested.</span>
+            </span>
+          </label>
+        </fieldset>
+
         <div class="actions">
           <button type="submit" :disabled="busy">Save</button>
           <button type="button" class="ghost" :disabled="busy" @click="onLink">Link chat</button>
@@ -39,8 +76,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, reactive, ref, watch } from "vue";
 import { ApiError } from "@/api/client";
+import type { TelegramConfigIn } from "@/api/types";
 import { useTelegramStore } from "@/stores/telegram";
 
 const store = useTelegramStore();
@@ -50,6 +88,26 @@ const token = ref("");
 const status = ref("");
 const statusOk = ref(false);
 const busy = ref(false);
+
+// Local toggle state, mirrored from the server whenever config (re)loads so an
+// external change is reflected; the form's Save writes it back.
+const subs = reactive({
+  notify_new_match: true,
+  notify_auto_apply: true,
+  notify_weekly_report: true,
+  notify_security: true,
+});
+watch(
+  config,
+  (c) => {
+    if (!c) return;
+    subs.notify_new_match = c.notify_new_match;
+    subs.notify_auto_apply = c.notify_auto_apply;
+    subs.notify_weekly_report = c.notify_weekly_report;
+    subs.notify_security = c.notify_security;
+  },
+  { immediate: true },
+);
 
 const tokenHint = computed(() =>
   config.value?.has_token
@@ -73,7 +131,14 @@ async function run(label: string, fn: () => Promise<void>): Promise<void> {
 
 function onSave(): Promise<void> {
   return run("Saving…", async () => {
-    await store.save(token.value.trim() ? { bot_token: token.value } : {});
+    const body: TelegramConfigIn = {
+      notify_new_match: subs.notify_new_match,
+      notify_auto_apply: subs.notify_auto_apply,
+      notify_weekly_report: subs.notify_weekly_report,
+      notify_security: subs.notify_security,
+    };
+    if (token.value.trim()) body.bot_token = token.value;
+    await store.save(body);
     token.value = "";
     status.value = "Saved.";
     statusOk.value = true;
@@ -117,6 +182,21 @@ onMounted(() => void store.load());
   background: var(--surface-soft); display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
 }
 .link-status code { padding: 1px 5px; border-radius: 5px; background: var(--surface); }
+.subs {
+  display: grid; gap: 12px; margin: 0; padding: 14px 16px;
+  border: 1px solid var(--line); border-radius: 12px; background: var(--surface-soft);
+}
+.subs > legend { padding: 0 6px; font-size: 13px; font-weight: 600; }
+.subs > .hint { margin: 0; }
+.sub { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
+/* Neutralise the global `input { width:100%; min-height:40px; padding… }` rule
+   (tokens.css) so the checkbox stays a small native control instead of a giant box. */
+.sub > input[type="checkbox"] {
+  flex: none; width: 16px; height: 16px; min-height: 0; margin: 2px 0 0; padding: 0;
+  accent-color: var(--interactive-primary-bg); cursor: pointer;
+}
+.sub-text { display: grid; gap: 2px; min-width: 0; }
+.sub-title { font-size: 14px; color: var(--text-body); }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 .ghost.sm { padding: 4px 10px; min-height: 30px; font-size: 12px; }
 .status { font-size: 13px; color: var(--muted); }
