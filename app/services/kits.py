@@ -305,8 +305,9 @@ def generate(
     company_name = position.company.name if position.company else "the company"
     interest = match.interest if (match := _best_match(db, user, position)) else None
 
-    # Best-effort: the posting's REAL application questions (Greenhouse only). When we
-    # have them the model answers those exact questions; otherwise it infers likely ones.
+    # Best-effort: the posting's REAL application questions (Greenhouse/Ashby/Lever).
+    # When we have them the model answers those exact questions; otherwise it infers
+    # likely ones.
     real_questions = application_form.fetch_form_questions(position.company, position)
 
     try:
