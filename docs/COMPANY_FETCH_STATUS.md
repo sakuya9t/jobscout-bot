@@ -45,6 +45,8 @@ _Last reviewed: 2026-07-06._
 | NVIDIA | `eightfold` | ✅ | age-floor | ✅³ | ✅ | yes | Hard — funnels into Workday (account required). |
 | Netflix | `eightfold` | ✅ | age-floor | ✅³ | ✅ | no¹ | Medium — Eightfold SmartApply flow. |
 | **Microsoft** | `eightfold` | ✅ | age-floor | ✅³ | ✅ | yes | Hard — Microsoft-account sign-in on the Eightfold portal. (~1360 live roles.) |
+| **Lyft** | `greenhouse` | ✅ | full | ✅ | ✅ | no | Easy — Greenhouse form (CareerPuck-fronted), no account. (153 live roles.) |
+| **Uber** | `uber` | ✅ | full⁶ | ✅³ | ✅ | no¹ | Medium — own platform; apply flow needs inspecting (see below). (~570 live roles.) |
 | **Pinterest** | `sitemap` | ✅ | full⁴ | ✅³ | ✅ | yes | Hard — Phenom portal; mixed sitemap, job_url_filter (see below). |
 | **Meta** | `sitemap` | ✅ | full⁴ | ✅³ | ✅ | yes | Hard — custom portal; ~586 detail fetches/crawl (see below). |
 | **Citadel** | `sitemap` | ✅ | full⁴ | ✅³ | ✅ | yes | Hard — custom candidate portal; **needs verification** (see below). |
@@ -54,12 +56,15 @@ _Last reviewed: 2026-07-06._
 submit step may still need an account — confirm during phase-2 build.
 ² Complete only when the paged walk reaches an empty results page within the cap.
 ³ No description in the listing/sitemap; it's pulled from each job's detail page
-(eightfold: JSON-LD over httpx; Citadel: JSON-LD via a browser-TLS fetch — see below).
+(eightfold: JSON-LD over httpx; Citadel: JSON-LD via a browser-TLS fetch; Uber:
+anchor-matched page text via a browser-TLS fetch — see below).
 ⁴ The sitemap enumerates every open-role page, so it's treated as a complete listing.
 ⁵ DeepMind's self-hosted Greenhouse board carries only a curated subset (~18 roles) of
 the full DeepMind listing. The complete ~81-role set is on Google's careers board under
 `company=DeepMind` (`ats_type="google"`), but that funnels into a Google sign-in to
 apply; we chose the Greenhouse board for the clean structured fetch + no-account apply.
+⁶ Uber's listing API isn't date-sorted, so "full" holds only when the paged walk
+reaches the board's final page within `scrape_uber_max_pages` (~7 pages needed today).
 
 ## Notes on the tricky ones
 
@@ -129,6 +134,26 @@ apply; we chose the Greenhouse board for the clean structured fetch + no-account
      description-less (then skipped) rather than failing the crawl.
 - `requires_account=True` is an **assumption** (enterprise custom portal); the apply
   flow still needs inspecting before building auto-apply.
+
+### Uber — `uber` (dedicated adapter)
+- `uber.com/careers` is Uber's own platform (a Happydance-built React Server
+  Components site, no third-party ATS), but the listing is served by an
+  unauthenticated JSON RPC: `POST /api/loadSearchJobsResults` with a literal
+  `x-csrf-token: x` header, paged 100 roles at a time over plain `httpx`. Results
+  are **not date-sorted**, so the adapter walks to the board's final page for full
+  coverage instead of stopping at an age cutoff (see `scrape_uber_max_pages`).
+- The API double-lists some ids across pages (~687 listed → ~570 unique); the
+  adapter dedups by id.
+- **Descriptions**: absent from the listing. Each job's detail page is
+  TLS-fingerprint-walled (plain `httpx` gets a 406 — `_fetch_impersonated` passes)
+  and, being an RSC stream, carries **no JobPosting JSON-LD**. The full text *is*
+  server-rendered into the body, so `_uber_description` anchors on the page's
+  `<meta name="description">` (the posting's opening ~400 chars) and takes the
+  innermost `<div>` whose text starts with that opening; falls back to the
+  truncated meta text.
+- `requires_account=False` is browse-side only¹; the apply flow is client-rendered
+  (no static apply link to inspect), so account gating needs verifying during the
+  phase-2 build.
 
 ### Two Sigma — not integrated
 - `careers.twosigma.com` is a **Phenom** single-page app. The page loads fine in a

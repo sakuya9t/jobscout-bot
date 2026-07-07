@@ -126,6 +126,8 @@ class Settings(BaseSettings):
     # That's one request per job, so cap how many we fetch per crawl (newest-first);
     # the rest are picked up on subsequent crawls. Fetched in bounded-concurrency
     # batches (scrape_eightfold_desc_workers) to stay polite. 0 disables enrichment.
+    # (Uber's board has the same no-description-in-listing shape; its detail fetches
+    # are governed by these same two knobs.)
     scrape_eightfold_max_descriptions: int = 150
     scrape_eightfold_desc_workers: int = 10
     # Amazon (amazon.jobs) and Apple (jobs.apple.com) have no third-party ATS but
@@ -134,6 +136,10 @@ class Settings(BaseSettings):
     # early once postings predate scrape_max_age_days.
     scrape_amazon_max_pages: int = 30
     scrape_apple_max_pages: int = 50
+    # Uber (uber.com/careers) serves a JSON RPC we page 100 roles at a time, but the
+    # results aren't date-sorted, so full coverage means walking to the board's last
+    # page (~700 live roles ≈ 7 pages); the cap just bounds a runaway board.
+    scrape_uber_max_pages: int = 12
     # Only pull postings posted/updated within this many days, to bound how much we
     # store and score. Applies only to sources that expose a date (greenhouse/
     # lever/ashby); Google careers and the HTML fallback carry no per-posting date,

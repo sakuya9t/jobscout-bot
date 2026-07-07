@@ -11,6 +11,7 @@ import re
 import socket
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from html import unescape
 from urllib.parse import urljoin, urlparse
 
 import httpx
@@ -448,14 +449,14 @@ def _eightfold_description(url: str) -> str | None:
     return None
 
 
-def fetch_eightfold_descriptions(
-    urls: list[str], cap: int, max_workers: int | None = None
+def _fetch_descriptions(
+    urls: list[str], cap: int, fetcher, max_workers: int | None = None
 ) -> dict[str, str]:
-    """Concurrently fetch JSON-LD descriptions for up to ``cap`` eightfold job pages
-    (in the order given — callers pass newest-first). Returns ``{url: description}``
-    for the pages that resolved one. Concurrency is bounded (``max_workers``,
-    default ``scrape_eightfold_desc_workers``) so a crawl fetches in small batches
-    rather than firing hundreds of requests at once."""
+    """Concurrently run ``fetcher`` (one detail-page URL -> description or None) for
+    up to ``cap`` job pages (in the order given — callers pass newest-first). Returns
+    ``{url: description}`` for the pages that resolved one. Concurrency is bounded
+    (``max_workers``, default ``scrape_eightfold_desc_workers``) so a crawl fetches
+    in small batches rather than firing hundreds of requests at once."""
     from concurrent.futures import ThreadPoolExecutor
 
     workers = max_workers or settings.scrape_eightfold_desc_workers
@@ -464,10 +465,17 @@ def fetch_eightfold_descriptions(
         return {}
     out: dict[str, str] = {}
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        for url, desc in zip(targets, pool.map(_eightfold_description, targets)):
+        for url, desc in zip(targets, pool.map(fetcher, targets)):
             if desc:
                 out[url] = desc
     return out
+
+
+def fetch_eightfold_descriptions(
+    urls: list[str], cap: int, max_workers: int | None = None
+) -> dict[str, str]:
+    """JSON-LD descriptions for eightfold job pages (see ``_fetch_descriptions``)."""
+    return _fetch_descriptions(urls, cap, _eightfold_description, max_workers)
 
 
 def _eightfold_domain(careers_url: str, explicit: str | None) -> str:
@@ -1006,6 +1014,130 @@ def scrape_sitemap(sitemap_url: str, url_filter: str | None = None) -> list[Scra
         return list(pool.map(lambda e: _sitemap_position(*e), entries))
 
 
+# ── Uber careers ──────────────────────────────────────────────────────────────
+# Uber runs its own careers platform (uber.com/careers, no third-party ATS), but
+# the listing is served by an unauthenticated JSON RPC: POST
+# ``/api/loadSearchJobsResults`` (the ``x-csrf-token`` header must be present; the
+# literal value "x" passes) over plain httpx. Results page cleanly but are NOT
+# date-sorted, so unlike eightfold there's no age-cutoff early stop — the walk
+# runs until the board's final short/empty page (~700 roles ≈ 7 requests) and
+# coverage is "full" only when it gets there. List records carry no description;
+# like eightfold it's fetched from each job's detail page, which is additionally
+# TLS-fingerprint-walled (plain httpx gets a 406) and — being a React
+# Server Components stream — carries no JobPosting JSON-LD; see _uber_description.
+_UBER_PAGE = 100
+_UBER_API = "https://www.uber.com/api/loadSearchJobsResults?localeCode=en"
+_UBER_META_DESC_RE = re.compile(r'<meta\s+name="description"\s+content="([^"]*)"')
+
+
+def _uber_position(rec: dict) -> ScrapedPosition:
+    # ``allLocations`` lists every posting location as structured fields. String
+    # fields arrive HTML-entity-encoded ("Business &amp; Sales"), hence unescape.
+    locs: list[str] = []
+    for loc in rec.get("allLocations") or []:
+        if not isinstance(loc, dict):
+            continue
+        joined = ", ".join(
+            p for p in (loc.get("city"), loc.get("countryName") or loc.get("country")) if p
+        )
+        if joined and joined not in locs:
+            locs.append(joined)
+    dept = rec.get("department") or rec.get("team")
+    return ScrapedPosition(
+        external_id=str(rec.get("id")),
+        title=unescape(rec.get("title") or "Untitled")[:300],
+        location="; ".join(locs) or None,
+        department=unescape(dept) if dept else None,
+        employment_type=rec.get("timeType") or None,
+        url=f"https://www.uber.com/global/en/careers/list/{rec.get('id')}/",
+        posted_at=_parse_ts(rec.get("updatedDate") or rec.get("creationDate")),
+    )
+
+
+def _uber_paged(max_pages: int) -> tuple[list[ScrapedPosition], str | None]:
+    """Walk the Uber board. Returns (positions, coverage): ``"full"`` when the walk
+    reached the final (short/empty) page so the whole board was seen, ``None`` when
+    ``max_pages`` capped it first (no date-floor variant: results aren't sorted)."""
+    out: list[ScrapedPosition] = []
+    seen: set[str] = set()
+    coverage: str | None = None
+    try:
+        with _client() as c:
+            for page in range(max_pages):
+                body, _ = _send(
+                    c, "POST", _UBER_API,
+                    json_body={
+                        "params": {"location": [], "department": []},
+                        "page": page, "limit": _UBER_PAGE,
+                    },
+                    headers={"x-csrf-token": "x"},
+                )
+                try:
+                    data = _json.loads(body)
+                except _json.JSONDecodeError as exc:
+                    raise ScrapeError(f"invalid JSON from {_UBER_API}: {exc}") from exc
+                if not isinstance(data, dict) or data.get("status") != "success":
+                    raise ScrapeError(f"uber careers API failure: {str(data)[:200]}")
+                results = (data.get("data") or {}).get("results") or []
+                added = 0
+                for rec in results:
+                    if not isinstance(rec, dict) or rec.get("id") is None:
+                        continue
+                    pos = _uber_position(rec)
+                    if pos.external_id in seen:
+                        continue
+                    seen.add(pos.external_id)
+                    out.append(pos)
+                    added += 1
+                if len(results) < _UBER_PAGE:
+                    coverage = "full"  # the board's last page: complete listing seen
+                    break
+                if added == 0:
+                    break  # a full page of repeats: ambiguous, leave coverage partial
+    except httpx.HTTPError as exc:
+        raise ScrapeError(f"fetch {_UBER_API}: {exc}") from exc
+    return out, coverage
+
+
+def scrape_uber(max_pages: int) -> list[ScrapedPosition]:
+    return _uber_paged(max_pages)[0]
+
+
+def _uber_description(url: str) -> str | None:
+    """Fetch one Uber job detail page and extract its description. The full text is
+    server-rendered into the page body, but with no JSON-LD or state blob to read it
+    from, so it's located by anchor: the page's ``<meta name="description">`` carries
+    the posting's opening text (truncated to ~400 chars), and the innermost <div>
+    whose text starts with that opening is the description container. Falls back to
+    the truncated meta text; best effort — any fetch/parse failure yields None so one
+    bad page never breaks the batch."""
+    try:
+        page = _fetch_impersonated(url)
+    except ScrapeError:
+        return None
+    m = _UBER_META_DESC_RE.search(page)
+    meta = " ".join(unescape(m.group(1)).split()) if m else ""
+    if len(meta) < 40:  # no usable anchor — too short to identify the container
+        return meta or None
+    anchor = meta[:60]
+    from bs4 import BeautifulSoup
+
+    best: str | None = None
+    for div in BeautifulSoup(page, "lxml").find_all("div"):
+        text = " ".join(div.get_text(" ", strip=True).split())
+        if text.startswith(anchor) and (best is None or len(text) < len(best)):
+            best = text
+    # A "container" shorter than the meta text is a stray fragment, not the body.
+    return best if best and len(best) >= len(meta) - 10 else meta
+
+
+def fetch_uber_descriptions(
+    urls: list[str], cap: int, max_workers: int | None = None
+) -> dict[str, str]:
+    """Detail-page descriptions for Uber job pages (see ``_fetch_descriptions``)."""
+    return _fetch_descriptions(urls, cap, _uber_description, max_workers)
+
+
 # ── Generic HTML fallback ────────────────────────────────────────────────────
 _JOB_HINT = re.compile(r"(job|career|position|opening|vacanc|role|gh_jid|/jobs/)", re.I)
 
@@ -1089,6 +1221,8 @@ def _infer_ats(careers_url: str | None) -> tuple[str, str | None]:
         return "amazon", None
     if "jobs.apple.com" in host:
         return "apple", None
+    if host.endswith("uber.com") and "careers" in path:
+        return "uber", None
     if "eightfold.ai" in host:
         # A *.eightfold.ai tenant URL; the org domain still must be supplied
         # explicitly via ats_token (it isn't recoverable from the host), so the
@@ -1149,6 +1283,8 @@ def scrape_company(company) -> ScrapeResult:
         results, coverage = _amazon_paged(settings.scrape_amazon_max_pages)
     elif ats_type == "apple":
         results, coverage = _apple_paged(settings.scrape_apple_max_pages)
+    elif ats_type == "uber":
+        results, coverage = _uber_paged(settings.scrape_uber_max_pages)
     elif ats_type == "html":
         if not company.careers_url:
             raise ScrapeError(f"{company.name}: html scrape needs careers_url")

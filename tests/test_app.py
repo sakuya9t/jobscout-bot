@@ -971,12 +971,13 @@ def test_new_company_presets_registered_and_dispatchable():
     from app.company_presets import PRESETS_BY_KEY
 
     supported = {"greenhouse", "lever", "ashby", "eightfold", "google",
-                 "amazon", "apple", "html", "auto"}
+                 "amazon", "apple", "uber", "html", "auto"}
     expected = {
         "airbnb": "greenhouse", "databricks": "greenhouse",
         "netflix": "eightfold", "amazon": "amazon", "apple": "apple",
         "notion": "ashby", "patreon": "ashby", "stripe": "greenhouse",
         "microsoft": "eightfold", "coinbase": "greenhouse", "reddit": "greenhouse",
+        "uber": "uber", "lyft": "greenhouse",
     }
     for key, ats in expected.items():
         p = PRESETS_BY_KEY[key]
@@ -989,6 +990,8 @@ def test_new_company_presets_registered_and_dispatchable():
     assert PRESETS_BY_KEY["stripe"].ats_token == "stripe"
     assert PRESETS_BY_KEY["coinbase"].ats_token == "coinbase"
     assert PRESETS_BY_KEY["reddit"].ats_token == "reddit"
+    assert PRESETS_BY_KEY["lyft"].ats_token == "lyft"
+    assert PRESETS_BY_KEY["uber"].ats_token is None  # fixed API URL, no token needed
     # Eightfold tokens carry the org's registrable domain, and the careers_url must
     # sit on the API-serving origin (jobs.careers.microsoft.com 301s to apply.*).
     assert PRESETS_BY_KEY["microsoft"].ats_token == "microsoft.com"
@@ -998,7 +1001,7 @@ def test_new_company_presets_registered_and_dispatchable():
     assert PRESETS_BY_KEY["amazon"].requires_account is True
     assert PRESETS_BY_KEY["microsoft"].requires_account is True
     assert PRESETS_BY_KEY["apple"].requires_account is False
-    for key in ("notion", "patreon", "stripe", "coinbase", "reddit"):
+    for key in ("notion", "patreon", "stripe", "coinbase", "reddit", "uber", "lyft"):
         assert PRESETS_BY_KEY[key].requires_account is False
 
 
@@ -1045,6 +1048,121 @@ def test_eightfold_upsert_enriches_new_and_backfills_existing(monkeypatch):
     assert set(captured["urls"]) == {  # both empties submitted, newest-first order preserved
         "https://jobs.nv.com/careers/job/old1", "https://jobs.nv.com/careers/job/new1"}
     assert captured["cap"] == 150  # default per-crawl cap from settings
+
+
+def test_uber_position_parses_api_record():
+    """_uber_position maps one loadSearchJobsResults record: HTML entities decoded,
+    multi-location joined (dups collapsed), updatedDate preferred, URL built from id."""
+    from app.services.scraper import _uber_position
+
+    rec = {
+        "id": 159601,
+        "title": "Senior Engineer &amp; Tech Lead",
+        "department": "Engineering &amp; Design",
+        "timeType": "Full-Time",
+        "creationDate": "2026-06-19T15:12:22.000Z",
+        "updatedDate": "2026-07-06T14:51:27.000Z",
+        "allLocations": [
+            {"city": "Amsterdam", "countryName": "Netherlands", "country": "NLD"},
+            {"city": "Berlin", "countryName": "Germany", "country": "DEU"},
+            {"city": "Amsterdam", "countryName": "Netherlands", "country": "NLD"},
+        ],
+    }
+    p = _uber_position(rec)
+    assert p.external_id == "159601"
+    assert p.title == "Senior Engineer & Tech Lead"
+    assert p.department == "Engineering & Design"
+    assert p.location == "Amsterdam, Netherlands; Berlin, Germany"
+    assert p.employment_type == "Full-Time"
+    assert p.url == "https://www.uber.com/global/en/careers/list/159601/"
+    assert p.posted_at and p.posted_at.isoformat() == "2026-07-06T14:51:27"
+
+
+def test_uber_paged_walks_to_last_page_for_full_coverage(monkeypatch):
+    """The Uber walk isn't date-sorted, so coverage is "full" only when the final
+    short page is reached; ids repeated across pages dedup; a max_pages cap leaves
+    coverage partial (None) so the crawl won't infer removals from it."""
+    from app.services import scraper
+
+    def rec(i):
+        return {"id": i, "title": f"Role {i}"}
+
+    pages = {0: [rec(i) for i in range(100)], 1: [rec(0), rec(100), rec(101)]}
+
+    def fake_send(client, method, url, *, json_body=None, headers=None):
+        assert method == "POST" and headers == {"x-csrf-token": "x"}
+        results = pages[json_body["page"]]
+        return json.dumps({"status": "success", "data": {"results": results}}).encode(), None
+
+    monkeypatch.setattr(scraper, "_send", fake_send)
+    positions, coverage = scraper._uber_paged(max_pages=5)
+    assert len(positions) == 102  # rec(0) on page 1 deduped
+    assert coverage == "full"
+
+    positions, coverage = scraper._uber_paged(max_pages=1)  # capped before the end
+    assert len(positions) == 100 and coverage is None
+
+
+def test_uber_description_anchors_meta_to_rendered_container(monkeypatch):
+    """_uber_description finds the server-rendered description div via the page's
+    own meta-description opening text, and falls back to the (truncated) meta text
+    when no rendered container matches."""
+    from app.services import scraper
+
+    meta = (
+        "About the Role As a Data Scientist you will build models and dashboards "
+        "for the marketplace team and partner with engineering to..."
+    )
+    full_page = (
+        f'<html><head><meta name="description" content="{meta}"/></head><body>'
+        '<div id="shell"><nav>Careers home</nav><div class="wrap"><div class="desc">'
+        "<p><strong>About the Role</strong></p> <p>As a Data Scientist you will build "
+        "models and dashboards for the marketplace team and partner with engineering "
+        "to ship them to production.</p> <p>Qualifications: 5+ years.</p>"
+        "</div></div></div></body></html>"
+    )
+    monkeypatch.setattr(scraper, "_fetch_impersonated", lambda url: full_page)
+    desc = scraper._uber_description("https://www.uber.com/global/en/careers/list/1/")
+    assert desc == (
+        "About the Role As a Data Scientist you will build models and dashboards for "
+        "the marketplace team and partner with engineering to ship them to production. "
+        "Qualifications: 5+ years."
+    )
+
+    bare_page = f'<html><head><meta name="description" content="{meta}"/></head><body></body></html>'
+    monkeypatch.setattr(scraper, "_fetch_impersonated", lambda url: bare_page)
+    desc = scraper._uber_description("https://www.uber.com/global/en/careers/list/1/")
+    assert desc == meta  # no rendered container: truncated meta beats nothing
+
+
+def test_uber_upsert_routes_to_uber_detail_fetcher(monkeypatch):
+    """For ats_type="uber" the description backfill uses fetch_uber_descriptions,
+    not the eightfold JSON-LD fetcher."""
+    from app.services import scraper
+    from app.services.matcher import _upsert_positions
+
+    with session_scope() as db:
+        company = models.Company(name="Uber", ats_type="uber",
+                                 careers_url="https://www.uber.com/us/en/careers/list/")
+        db.add(company); db.flush()
+        cid = company.id
+
+    scraped = [scraper.ScrapedPosition(
+        external_id="u1", title="Role",
+        url="https://www.uber.com/global/en/careers/list/u1/")]
+    monkeypatch.setattr(scraper, "scrape_company", lambda company: scraped)
+    monkeypatch.setattr(scraper, "fetch_uber_descriptions",
+                        lambda urls, cap, max_workers=None: {u: "Uber detail text" for u in urls})
+
+    def wrong_fetcher(*a, **k):
+        raise AssertionError("eightfold fetcher used for an uber company")
+
+    monkeypatch.setattr(scraper, "fetch_eightfold_descriptions", wrong_fetcher)
+
+    with session_scope() as db:
+        new_positions, errs = _upsert_positions(db, db.get(models.Company, cid))
+        assert not errs
+        assert (new_positions[0].description or "") == "Uber detail text"
 
 
 def test_migrate_db_copies_schema_and_all_rows(tmp_path):

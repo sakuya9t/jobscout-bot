@@ -8,9 +8,10 @@ scraper (`app/services/scraper.py`) already dispatches generically on ``ats_type
 ``ats_token``.
 
 ``ats_type`` is one of ``greenhouse`` | ``lever`` | ``ashby`` | ``eightfold`` |
-``google`` | ``amazon`` | ``apple`` | ``sitemap`` | ``html`` | ``auto``. The custom
-adapters cover big self-hosted boards (Google careers, amazon.jobs, jobs.apple.com,
-and Eightfold-hosted boards like NVIDIA/Netflix). ``sitemap`` reads a site's XML
+``google`` | ``amazon`` | ``apple`` | ``uber`` | ``sitemap`` | ``html`` | ``auto``.
+The custom adapters cover big self-hosted boards (Google careers, amazon.jobs,
+jobs.apple.com, uber.com/careers, and Eightfold-hosted boards like NVIDIA/Netflix/
+Microsoft). ``sitemap`` reads a site's XML
 ``<urlset>`` of job pages (``ats_token`` = the sitemap URL) — for boards that are
 bot-walled or JS-only but still publish a sitemap (e.g. Citadel). For ATS-backed
 boards prefer setting ``ats_type`` explicitly (plus ``ats_token``) so a preset
@@ -319,6 +320,27 @@ PRESETS: list[CompanyPreset] = [
         # Submitting requires signing in with a Microsoft account on the portal.
         requires_account=True,
         account_portal_url="https://account.microsoft.com/",
+    ),
+    CompanyPreset(
+        # Uber runs its own careers platform (no third-party ATS); the dedicated
+        # "uber" adapter pages its JSON RPC and backfills descriptions from each
+        # job's detail page (see scrape_uber in services/scraper.py). ~570 unique
+        # live roles. Browsing/searching needs no account, so it isn't gated here.
+        key="uber",
+        name="Uber",
+        careers_url="https://www.uber.com/us/en/careers/list/",
+        ats_type="uber",
+    ),
+    CompanyPreset(
+        # Lyft runs a Greenhouse board (~153 live roles) fronted by CareerPuck
+        # (app.careerpuck.com/job-board/lyft — where the API's job URLs land);
+        # scrape the board API directly via its token. Applications go through
+        # the Greenhouse/CareerPuck form, so no candidate account.
+        key="lyft",
+        name="Lyft",
+        careers_url="https://www.lyft.com/careers",
+        ats_type="greenhouse",
+        ats_token="lyft",
     ),
 ]
 

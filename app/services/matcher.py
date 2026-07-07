@@ -628,10 +628,10 @@ def _upsert_positions(db: Session, company: Company) -> tuple[list[Position], li
 
     new_positions: list[Position] = []
     # Positions still missing a description that this ATS only exposes on the job
-    # detail page (eightfold): (position, detail_url), newest-first. Covers both
+    # detail page (eightfold, uber): (position, detail_url), newest-first. Covers both
     # freshly-inserted rows and previously-stored description-less ones (backfill).
     needs_desc: list[tuple[Position, str]] = []
-    detail_desc = company.ats_type == "eightfold"  # only ATS that needs a detail fetch
+    detail_desc = company.ats_type in ("eightfold", "uber")
     existing = {
         p.external_id: p
         for p in db.scalars(select(Position).where(Position.company_id == company.id))
@@ -665,14 +665,19 @@ def _upsert_positions(db: Session, company: Company) -> tuple[list[Position], li
             needs_desc.append((pos, sp.url))
 
     if detail_desc and needs_desc and settings.scrape_eightfold_max_descriptions > 0:
-        descs = scraper.fetch_eightfold_descriptions(
+        fetch = (
+            scraper.fetch_uber_descriptions
+            if company.ats_type == "uber"
+            else scraper.fetch_eightfold_descriptions
+        )
+        descs = fetch(
             [url for _, url in needs_desc], settings.scrape_eightfold_max_descriptions
         )
         for pos, url in needs_desc:
             text = descs.get(url)
             if text:
                 pos.description = text
-                _apply_regex_salary(pos)  # eightfold desc arrives now — parse pay range
+                _apply_regex_salary(pos)  # detail desc arrives now — parse pay range
 
     _reconcile_removals(db, company, live_ids, coverage, existing)
 
