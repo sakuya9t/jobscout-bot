@@ -255,6 +255,49 @@ PRESETS: list[CompanyPreset] = [
         requires_account=True,
         account_portal_url="https://www.citadel.com/careers/open-opportunities/",
     ),
+    CompanyPreset(
+        # Notion runs an Ashby board (jobs.ashbyhq.com/notion, ~148 live roles);
+        # scrape the public posting API directly via its token. Applications are
+        # submitted on Ashby itself, so no candidate account.
+        key="notion",
+        name="Notion",
+        careers_url="https://jobs.ashbyhq.com/notion",
+        ats_type="ashby",
+        ats_token="notion",
+    ),
+    CompanyPreset(
+        # Patreon runs an Ashby board (jobs.ashbyhq.com/patreon, ~19 live roles);
+        # scrape the public posting API directly via its token, same as Notion.
+        key="patreon",
+        name="Patreon",
+        careers_url="https://jobs.ashbyhq.com/patreon",
+        ats_type="ashby",
+        ats_token="patreon",
+    ),
+    CompanyPreset(
+        # stripe.com/jobs is a custom site, but the underlying board is Greenhouse
+        # (~491 live roles); scrape the board API directly via its token.
+        key="stripe",
+        name="Stripe",
+        careers_url="https://job-boards.greenhouse.io/stripe",
+        ats_type="greenhouse",
+        ats_token="stripe",
+    ),
+    CompanyPreset(
+        # Microsoft's careers site is an Eightfold board serving the PCSX API
+        # flavour (~1360 live roles). The API lives on apply.careers.microsoft.com
+        # (jobs.careers.microsoft.com 301s there), so the careers_url must use that
+        # origin — the adapter derives its endpoint from it. ats_token carries the
+        # org's registrable domain, same as NVIDIA/Netflix.
+        key="microsoft",
+        name="Microsoft",
+        careers_url="https://apply.careers.microsoft.com/careers",
+        ats_type="eightfold",
+        ats_token="microsoft.com",
+        # Submitting requires signing in with a Microsoft account on the portal.
+        requires_account=True,
+        account_portal_url="https://account.microsoft.com/",
+    ),
 ]
 
 PRESETS_BY_KEY: dict[str, CompanyPreset] = {p.key: p for p in PRESETS}

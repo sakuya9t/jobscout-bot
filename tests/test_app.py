@@ -965,9 +965,9 @@ def test_apple_scrape_uses_csrf_then_pages(monkeypatch):
 
 
 def test_new_company_presets_registered_and_dispatchable():
-    """The five new presets use ats_types the scraper actually dispatches on, and the
-    account gating matches each board (Amazon's portal needs a sign-in; Apple's does
-    not gate browsing)."""
+    """The newer presets use ats_types the scraper actually dispatches on, and the
+    account gating matches each board (Amazon's/Microsoft's portals need a sign-in;
+    Apple's does not gate browsing; Greenhouse/Ashby boards need no account)."""
     from app.company_presets import PRESETS_BY_KEY
 
     supported = {"greenhouse", "lever", "ashby", "eightfold", "google",
@@ -975,6 +975,8 @@ def test_new_company_presets_registered_and_dispatchable():
     expected = {
         "airbnb": "greenhouse", "databricks": "greenhouse",
         "netflix": "eightfold", "amazon": "amazon", "apple": "apple",
+        "notion": "ashby", "patreon": "ashby", "stripe": "greenhouse",
+        "microsoft": "eightfold",
     }
     for key, ats in expected.items():
         p = PRESETS_BY_KEY[key]
@@ -982,8 +984,20 @@ def test_new_company_presets_registered_and_dispatchable():
     assert PRESETS_BY_KEY["airbnb"].ats_token == "airbnb"
     assert PRESETS_BY_KEY["databricks"].ats_token == "databricks"
     assert PRESETS_BY_KEY["netflix"].ats_token == "netflix.com"
+    assert PRESETS_BY_KEY["notion"].ats_token == "notion"
+    assert PRESETS_BY_KEY["patreon"].ats_token == "patreon"
+    assert PRESETS_BY_KEY["stripe"].ats_token == "stripe"
+    # Eightfold tokens carry the org's registrable domain, and the careers_url must
+    # sit on the API-serving origin (jobs.careers.microsoft.com 301s to apply.*).
+    assert PRESETS_BY_KEY["microsoft"].ats_token == "microsoft.com"
+    assert PRESETS_BY_KEY["microsoft"].careers_url.startswith(
+        "https://apply.careers.microsoft.com/"
+    )
     assert PRESETS_BY_KEY["amazon"].requires_account is True
+    assert PRESETS_BY_KEY["microsoft"].requires_account is True
     assert PRESETS_BY_KEY["apple"].requires_account is False
+    for key in ("notion", "patreon", "stripe"):
+        assert PRESETS_BY_KEY[key].requires_account is False
 
 
 def test_eightfold_upsert_enriches_new_and_backfills_existing(monkeypatch):

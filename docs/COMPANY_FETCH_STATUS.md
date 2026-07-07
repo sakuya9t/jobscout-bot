@@ -7,7 +7,7 @@ auto-apply will take**. The presets themselves live in
 hints (`requires_account`, `account_portal_url`) are fields on each `CompanyPreset`
 — this doc is the human-facing status layer on top of them.
 
-_Last reviewed: 2026-06-18._
+_Last reviewed: 2026-07-06._
 
 ## Legend
 
@@ -31,6 +31,9 @@ _Last reviewed: 2026-06-18._
 | Airbnb | `greenhouse` | ✅ | full | ✅ | ✅ | no | Easy — Greenhouse form, no account. |
 | Databricks | `greenhouse` | ✅ | full | ✅ | ✅ | no | Easy — Greenhouse form, no account. |
 | **Jane Street** | `greenhouse` | ✅ | full | ✅ | ✅ | no | Easy — Greenhouse form, no account. (209 live roles.) |
+| **Stripe** | `greenhouse` | ✅ | full | ✅ | ✅ | no | Easy — Greenhouse form, no account. (491 live roles.) |
+| **Notion** | `ashby` | ✅ | full | ✅ | ✅ | no | Easy — Ashby form, no account. (148 live roles.) |
+| **Patreon** | `ashby` | ✅ | full | ✅ | ✅ | no | Easy — Ashby form, no account. (19 live roles.) |
 | **Waymo** | `greenhouse` | ✅ | full | ✅ | ✅ | no | Easy — Greenhouse form, no account. (391 live roles.) |
 | **Robinhood** | `greenhouse` | ✅ | full | ✅ | ✅ | no | Easy — Greenhouse form, no account. (136 live roles.) |
 | Apple | `apple` | ✅ | age-floor | ✅ | ✅ | no¹ | Medium — custom portal; Apple ID likely needed at submit. |
@@ -39,6 +42,7 @@ _Last reviewed: 2026-06-18._
 | **Google DeepMind** | `greenhouse` | ✅ | subset⁵ | ✅ | ✅ | no | Easy — Greenhouse form, no account. |
 | NVIDIA | `eightfold` | ✅ | age-floor | ✅³ | ✅ | yes | Hard — funnels into Workday (account required). |
 | Netflix | `eightfold` | ✅ | age-floor | ✅³ | ✅ | no¹ | Medium — Eightfold SmartApply flow. |
+| **Microsoft** | `eightfold` | ✅ | age-floor | ✅³ | ✅ | yes | Hard — Microsoft-account sign-in on the Eightfold portal. (~1360 live roles.) |
 | **Pinterest** | `sitemap` | ✅ | full⁴ | ✅³ | ✅ | yes | Hard — Phenom portal; mixed sitemap, job_url_filter (see below). |
 | **Meta** | `sitemap` | ✅ | full⁴ | ✅³ | ✅ | yes | Hard — custom portal; ~586 detail fetches/crawl (see below). |
 | **Citadel** | `sitemap` | ✅ | full⁴ | ✅³ | ✅ | yes | Hard — custom candidate portal; **needs verification** (see below). |
