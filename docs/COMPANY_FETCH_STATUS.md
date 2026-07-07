@@ -32,6 +32,8 @@ _Last reviewed: 2026-07-06._
 | Databricks | `greenhouse` | ✅ | full | ✅ | ✅ | no | Easy — Greenhouse form, no account. |
 | **Jane Street** | `greenhouse` | ✅ | full | ✅ | ✅ | no | Easy — Greenhouse form, no account. (209 live roles.) |
 | **Stripe** | `greenhouse` | ✅ | full | ✅ | ✅ | no | Easy — Greenhouse form, no account. (491 live roles.) |
+| **Coinbase** | `greenhouse` | ✅ | full | ✅ | ✅ | no | Easy — Greenhouse form, no account. (131 live roles.) |
+| **Reddit** | `greenhouse` | ✅ | full | ✅ | ✅ | no | Easy — Greenhouse form, no account. (183 live roles.) |
 | **Notion** | `ashby` | ✅ | full | ✅ | ✅ | no | Easy — Ashby form, no account. (148 live roles.) |
 | **Patreon** | `ashby` | ✅ | full | ✅ | ✅ | no | Easy — Ashby form, no account. (19 live roles.) |
 | **Waymo** | `greenhouse` | ✅ | full | ✅ | ✅ | no | Easy — Greenhouse form, no account. (391 live roles.) |

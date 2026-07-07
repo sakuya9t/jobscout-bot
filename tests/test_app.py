@@ -976,7 +976,7 @@ def test_new_company_presets_registered_and_dispatchable():
         "airbnb": "greenhouse", "databricks": "greenhouse",
         "netflix": "eightfold", "amazon": "amazon", "apple": "apple",
         "notion": "ashby", "patreon": "ashby", "stripe": "greenhouse",
-        "microsoft": "eightfold",
+        "microsoft": "eightfold", "coinbase": "greenhouse", "reddit": "greenhouse",
     }
     for key, ats in expected.items():
         p = PRESETS_BY_KEY[key]
@@ -987,6 +987,8 @@ def test_new_company_presets_registered_and_dispatchable():
     assert PRESETS_BY_KEY["notion"].ats_token == "notion"
     assert PRESETS_BY_KEY["patreon"].ats_token == "patreon"
     assert PRESETS_BY_KEY["stripe"].ats_token == "stripe"
+    assert PRESETS_BY_KEY["coinbase"].ats_token == "coinbase"
+    assert PRESETS_BY_KEY["reddit"].ats_token == "reddit"
     # Eightfold tokens carry the org's registrable domain, and the careers_url must
     # sit on the API-serving origin (jobs.careers.microsoft.com 301s to apply.*).
     assert PRESETS_BY_KEY["microsoft"].ats_token == "microsoft.com"
@@ -996,7 +998,7 @@ def test_new_company_presets_registered_and_dispatchable():
     assert PRESETS_BY_KEY["amazon"].requires_account is True
     assert PRESETS_BY_KEY["microsoft"].requires_account is True
     assert PRESETS_BY_KEY["apple"].requires_account is False
-    for key in ("notion", "patreon", "stripe"):
+    for key in ("notion", "patreon", "stripe", "coinbase", "reddit"):
         assert PRESETS_BY_KEY[key].requires_account is False
 
 

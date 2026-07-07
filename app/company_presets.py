@@ -284,6 +284,28 @@ PRESETS: list[CompanyPreset] = [
         ats_token="stripe",
     ),
     CompanyPreset(
+        # coinbase.com/careers is a custom (Cloudflare-fronted) site, but the
+        # underlying board is Greenhouse (~131 live roles); scrape the board API
+        # directly via its token. Greenhouse's hosted page for Coinbase is disabled
+        # (403), so the careers_url points at the company site; the API's job URLs
+        # land there too (…/careers/positions/<id>).
+        key="coinbase",
+        name="Coinbase",
+        careers_url="https://www.coinbase.com/careers",
+        ats_type="greenhouse",
+        ats_token="coinbase",
+    ),
+    CompanyPreset(
+        # Reddit runs a Greenhouse board (~183 live roles); scrape the board API
+        # directly via its token. (Reddit also has an Ashby board registered, but
+        # it's an empty leftover — Greenhouse is the live one.)
+        key="reddit",
+        name="Reddit",
+        careers_url="https://job-boards.greenhouse.io/reddit",
+        ats_type="greenhouse",
+        ats_token="reddit",
+    ),
+    CompanyPreset(
         # Microsoft's careers site is an Eightfold board serving the PCSX API
         # flavour (~1360 live roles). The API lives on apply.careers.microsoft.com
         # (jobs.careers.microsoft.com 301s there), so the careers_url must use that
