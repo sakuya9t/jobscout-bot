@@ -29,6 +29,8 @@ htmlcov/
 *.db-shm
 *.db.bak
 /data/
+/.run/
+/logs/
 
 # Editor / OS
 .idea/

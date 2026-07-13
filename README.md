@@ -103,6 +103,19 @@ click **Run scan now** to scrape and score. The in-process scheduler also scrape
 daily at `JOBSCOUT_DAILY_RUN_HOUR` (new positions only — scoring stays on-demand,
 so the button reads **Refresh matching scores** once you have a saved list).
 
+For a long-running server that survives an SSH disconnect, use the lifecycle scripts:
+```bash
+./start.sh                 # detached on 0.0.0.0:8000
+./stop.sh
+./restart.sh
+```
+The PID is stored in `.run/jobscout.pid` and console output goes to
+`logs/jobscout.log`. Set `JOBSCOUT_HOST`, `JOBSCOUT_PORT`,
+`JOBSCOUT_CONSOLE_LOG`, or `JOBSCOUT_PID_FILE` to override those defaults. Extra
+arguments are forwarded to `jobscout serve`, for example
+`./start.sh --host 127.0.0.1 --port 8080`. The default `0.0.0.0` bind requires a
+non-default `JOBSCOUT_SECRET_KEY` in `.env`.
+
 ### Registration control (invite codes + rate limiting)
 Registration is **invite-gated** by default (`JOBSCOUT_REQUIRE_INVITE=1`). Mint codes
 from the CLI — only an HMAC of each code is stored (derived from `JOBSCOUT_SECRET_KEY`),
