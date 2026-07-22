@@ -37,4 +37,9 @@
 .sk-score { width: 64px; height: 40px; border-radius: 8px; }
 @keyframes sk-shimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
 @media (prefers-reduced-motion: reduce) { .sk-bar, .company-mark { animation: none; } }
+@media (max-width: 560px) {
+  .job-row { padding: 16px; }
+  .job-head { display: grid; }
+  .sk-score { margin-left: 58px; }
+}
 </style>

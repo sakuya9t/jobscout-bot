@@ -153,10 +153,17 @@ onMounted(() => void store.load());
   display: flex; justify-content: space-between; align-items: center; gap: 12px;
   padding: 10px 14px; border: 1px solid var(--line); border-radius: 8px; font-size: 14px;
 }
-.row-actions { display: flex; gap: 6px; }
+.list-item > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.row-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .empty {
   border: 1px dashed var(--line); border-radius: 8px; padding: 20px; color: var(--muted);
   background: var(--surface-raised);
 }
-@media (max-width: 560px) { .row { grid-template-columns: 1fr; } }
+@media (max-width: 560px) {
+  .surface { padding: 16px; }
+  .row { grid-template-columns: 1fr; }
+  .field.narrow { max-width: none; }
+  .list-item { align-items: flex-start; flex-direction: column; }
+  .row-actions { align-self: flex-end; }
+}
 </style>

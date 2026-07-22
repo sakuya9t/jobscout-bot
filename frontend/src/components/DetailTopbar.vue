@@ -21,6 +21,10 @@ defineProps<{ backTo: string; backLabel: string }>();
   position: sticky; top: 0; z-index: 5;
 }
 .brand { font-weight: 800; font-size: 16px; color: var(--text-heading); }
-.right { display: flex; align-items: center; gap: 16px; }
-.back { font-size: 14px; color: var(--text-link); }
+.right { display: flex; align-items: center; gap: 16px; min-width: 0; }
+.back { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; color: var(--text-link); }
+@media (max-width: 480px) {
+  .topbar { gap: 10px; padding: 10px 14px; }
+  .right { flex: 1; justify-content: flex-end; gap: 10px; }
+}
 </style>

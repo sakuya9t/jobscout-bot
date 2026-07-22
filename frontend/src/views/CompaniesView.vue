@@ -146,6 +146,8 @@ onMounted(() => {
   padding: 10px 14px; border: 1px solid var(--line); border-radius: 8px; font-size: 14px;
 }
 .company-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.company-meta > * { max-width: 100%; }
+.company-meta a { overflow-wrap: anywhere; }
 .company-meta .url { word-break: break-all; }
 .pill {
   display: inline-flex; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600;
@@ -157,5 +159,10 @@ onMounted(() => {
   border: 1px dashed var(--line); border-radius: 8px; padding: 20px; color: var(--muted);
   background: var(--surface-raised);
 }
-@media (max-width: 560px) { .row { grid-template-columns: 1fr; } }
+@media (max-width: 560px) {
+  .surface { padding: 16px; }
+  .row { grid-template-columns: 1fr; }
+  .list-item { align-items: flex-start; flex-direction: column; }
+  .list-item > button { align-self: flex-end; }
+}
 </style>

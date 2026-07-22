@@ -58,19 +58,30 @@ const showScore = computed(() => props.a.match_score !== null && !props.a.non_ma
 .job-row:hover { border-left-color: var(--brand-primary); box-shadow: var(--shadow-md); }
 .job-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; }
 .job-main { display: flex; align-items: flex-start; gap: 14px; min-width: 0; }
+.job-main > div { min-width: 0; }
 .job-title { font-weight: 700; font-size: 16px; line-height: 24px; }
 .job-title a { color: var(--ink); text-decoration: none; }
 .job-title a:hover { color: var(--accent); text-decoration: underline; }
+.job-title, .job-meta { overflow-wrap: anywhere; }
 .job-meta { color: var(--muted); font-size: 13px; }
 .job-head-right { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; flex-shrink: 0; }
 .salary { color: var(--ink); font-size: 13px; font-weight: 650; white-space: nowrap; }
 .not-scored { font-size: 13px; white-space: nowrap; }
-.job-actions { display: flex; align-items: center; gap: 14px; margin-top: 2px; }
+.job-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; margin-top: 2px; }
 .kit-icon { margin-left: auto; font-size: 15px; cursor: default; line-height: 1; }
 .pill {
   display: inline-flex; align-items: center; min-height: 22px; padding: 3px 10px;
   border-radius: 999px; font-size: 12px; line-height: 16px; font-weight: 600;
-  white-space: nowrap; flex-shrink: 0; width: fit-content;
+  white-space: normal; flex-shrink: 0; width: fit-content; max-width: 100%;
 }
 .pill.neutral { background: var(--bg-badge-neutral); color: var(--text-secondary); }
+@media (max-width: 560px) {
+  .job-row { padding: 16px; }
+  .job-head { display: grid; }
+  .job-head-right {
+    flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: flex-start;
+    margin-left: 58px;
+  }
+  .salary, .not-scored { white-space: normal; overflow-wrap: anywhere; }
+}
 </style>

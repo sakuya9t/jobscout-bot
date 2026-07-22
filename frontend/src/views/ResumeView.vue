@@ -112,6 +112,7 @@ onMounted(() => void store.load());
   display: flex; justify-content: space-between; align-items: center; gap: 12px;
   padding: 12px 14px; border: 1px solid var(--line); border-radius: 8px; font-size: 14px;
 }
+.resume-item > span { min-width: 0; overflow-wrap: anywhere; }
 .empty {
   border: 1px dashed var(--line); border-radius: 8px; padding: 20px; color: var(--muted);
   background: var(--surface-raised);
@@ -123,5 +124,10 @@ onMounted(() => void store.load());
 .preview pre {
   white-space: pre-wrap; word-wrap: break-word; background: var(--bg-input, var(--surface-soft));
   border: 1px solid var(--line); border-radius: 8px; padding: 14px; max-height: 78vh; overflow: auto;
+}
+@media (max-width: 560px) {
+  .surface { padding: 16px; }
+  .resume-item { align-items: flex-start; flex-direction: column; }
+  .resume-item > button { align-self: flex-end; }
 }
 </style>

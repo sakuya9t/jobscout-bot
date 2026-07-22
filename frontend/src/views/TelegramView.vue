@@ -181,7 +181,10 @@ onMounted(() => void store.load());
   font-size: 13px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px;
   background: var(--surface-soft); display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
 }
-.link-status code { padding: 1px 5px; border-radius: 5px; background: var(--surface); }
+.link-status code {
+  min-width: 0; max-width: 100%; padding: 1px 5px; border-radius: 5px;
+  background: var(--surface); overflow-wrap: anywhere;
+}
 .subs {
   display: grid; gap: 12px; margin: 0; padding: 14px 16px;
   border: 1px solid var(--line); border-radius: 12px; background: var(--surface-soft);
@@ -202,4 +205,8 @@ onMounted(() => void store.load());
 .status { font-size: 13px; color: var(--muted); }
 .status.ok { color: var(--text-success); }
 .status.err { color: var(--text-error); }
+@media (max-width: 560px) {
+  .surface { padding: 16px; }
+  .subs { padding-inline: 12px; min-width: 0; }
+}
 </style>

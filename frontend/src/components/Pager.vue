@@ -1,7 +1,7 @@
 <template>
   <div class="pager">
     <button class="ghost page-num" :disabled="current <= 1" @click="emit('go', current - 1)">‹ Prev</button>
-    <span>
+    <span class="page-buttons">
       <template v-for="(p, i) in buttons" :key="i">
         <span v-if="p === '…'" class="page-ellipsis">…</span>
         <button
@@ -58,8 +58,14 @@ function onSize(e: Event): void {
 
 <style scoped>
 .pager { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: flex-end; margin-top: 16px; }
+.page-buttons { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; max-width: 100%; }
 .page-num { min-width: 36px; padding: 8px 11px; font-size: 13px; border-radius: 8px; }
 .page-num.active { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); cursor: default; }
 .page-ellipsis { padding: 0 4px; color: var(--muted); }
 .pager select { width: auto; padding: 8px 10px; font-size: 13px; margin-left: 8px; }
+@media (max-width: 560px) {
+  .pager { justify-content: center; }
+  .page-buttons { justify-content: center; }
+  .pager select { margin-left: 0; }
+}
 </style>

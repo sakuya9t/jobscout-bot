@@ -30,7 +30,10 @@ async function copy(): Promise<void> {
 <style scoped>
 .doc { background: var(--bg-input, var(--surface-soft)); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px 14px; margin-top: 8px; }
 .doc-bar { display: flex; justify-content: flex-end; gap: 8px; margin-bottom: 6px; }
-.doc pre { margin: 0; white-space: pre-wrap; word-wrap: break-word; font: 14px/1.55 inherit; color: var(--ink); }
+.doc pre {
+  max-width: 100%; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere;
+  word-break: break-word; font: 14px/1.55 inherit; color: var(--ink);
+}
 .copy { font-size: 12px; padding: 5px 10px; border-radius: 6px; background: transparent; color: var(--text-secondary); border: 1px solid var(--line); }
 .copy:hover { border-color: var(--accent); color: var(--accent); }
 </style>

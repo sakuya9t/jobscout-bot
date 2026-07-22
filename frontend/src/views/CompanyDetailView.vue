@@ -162,22 +162,28 @@ onMounted(() => void load());
 </script>
 
 <style scoped>
-.content { max-width: 760px; margin: 0 auto; padding: 24px; display: grid; gap: 16px; }
+.content {
+  max-width: 760px; margin: 0 auto; padding: 24px; display: grid;
+  grid-template-columns: minmax(0, 1fr); gap: 16px;
+}
 .surface {
   background: var(--surface); border: 1px solid var(--line); border-radius: 16px;
-  padding: 20px; box-shadow: var(--shadow-xs);
+  min-width: 0; padding: 20px; box-shadow: var(--shadow-xs);
 }
 .center { display: flex; align-items: center; gap: 10px; color: var(--muted); }
 h1 { font-size: 22px; margin: 0; }
 h2 { margin: 0 0 8px; }
 .head-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.head-row > div { min-width: 0; }
 .meta { margin-top: 6px; font-size: 13px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.meta a { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .note { color: var(--muted); font-size: 14px; line-height: 20px; }
 .create-account {
   display: inline-flex; align-items: center; gap: 8px; margin-top: 12px;
   min-height: 40px; padding: 10px 18px; border-radius: 8px;
   border: 1px solid var(--border-default); background: transparent;
   color: var(--text-heading); font: 600 14px/20px var(--font-sans); text-decoration: none;
+  max-width: 100%; white-space: normal; text-align: center;
 }
 .create-account:hover { background: var(--bg-input-hover); }
 .field { display: grid; gap: 6px; margin-top: 12px; }
@@ -193,5 +199,11 @@ h2 { margin: 0 0 8px; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .empty { color: var(--muted); }
 .errbox { border: 1px solid var(--border-error); background: var(--bg-badge-error); color: var(--text-error); border-radius: 8px; padding: 12px 14px; }
-@media (max-width: 560px) { .row { grid-template-columns: 1fr; } }
+@media (max-width: 560px) {
+  .content { padding: 16px; }
+  .surface { padding: 16px; }
+  .head-row { display: grid; }
+  .head-row > .pill { justify-self: start; white-space: normal; }
+  .row { grid-template-columns: 1fr; }
+}
 </style>

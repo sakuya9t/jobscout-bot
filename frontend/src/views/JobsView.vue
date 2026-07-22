@@ -226,11 +226,12 @@ onMounted(async () => {
   padding: 20px; box-shadow: var(--shadow-xs);
 }
 .toolbar { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
-.control { display: flex; align-items: center; gap: 8px; }
+.control { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .control > label { display: inline; margin: 0; font-size: 13px; color: var(--muted); white-space: nowrap; }
-.control.grow { flex: 1 1 240px; }
-.control.grow > select { flex: 1; min-width: 0; }
+.control.grow { flex: 1 1 240px; min-width: 0; }
+.control.grow > select { flex: 1; min-width: 0; max-width: 100%; }
 .control select, .filters select { width: auto; padding: 8px 10px; font-size: 13px; }
+#jobVersion { width: 100%; max-width: 100%; }
 #jobCompany { width: 170px; max-width: 170px; text-overflow: ellipsis; }
 .filters { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; margin-top: 12px; }
 .segmented { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; min-height: 40px; }
@@ -260,5 +261,16 @@ onMounted(async () => {
 .empty {
   border: 1px dashed var(--line); border-radius: 8px; padding: 20px; color: var(--muted);
   background: var(--surface-raised);
+}
+@media (max-width: 640px) {
+  .surface { padding: 16px; }
+  .toolbar { align-items: stretch; }
+  .toolbar .control, .filters .control, .control.grow { flex: 1 1 100%; display: grid; gap: 4px; }
+  .control > label { display: block; white-space: normal; }
+  .control select, .filters select, #jobCompany { width: 100%; max-width: 100%; }
+  .segmented { display: flex; width: 100%; min-width: 0; }
+  .segmented .seg { flex: 1 1 0; min-width: 0; padding-inline: 8px; }
+  .filters { gap: 10px; }
+  .filters > .muted { flex: 1 0 100%; }
 }
 </style>

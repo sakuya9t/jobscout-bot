@@ -297,4 +297,10 @@ onMounted(async () => fill(await store.load()));
 .status { font-size: 13px; color: var(--muted); }
 .status.ok { color: var(--text-success); }
 @media (max-width: 620px) { .grid2 { grid-template-columns: 1fr; } }
+@media (max-width: 560px) {
+  .surface { padding: 16px; }
+  .bar { align-items: flex-start; }
+  .bar-actions { width: 100%; }
+  .overwrite { max-width: 100%; white-space: normal; }
+}
 </style>

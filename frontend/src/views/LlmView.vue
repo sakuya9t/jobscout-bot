@@ -137,5 +137,8 @@ onMounted(async () => {
 .status { font-size: 13px; color: var(--muted); }
 .status.ok { color: var(--text-success); }
 .status.err { color: var(--text-error); }
-@media (max-width: 560px) { .row { grid-template-columns: 1fr; } }
+@media (max-width: 560px) {
+  .surface { padding: 16px; }
+  .row { grid-template-columns: 1fr; }
+}
 </style>

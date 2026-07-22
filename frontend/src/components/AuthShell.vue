@@ -28,4 +28,9 @@ import ThemeToggle from "@/components/ThemeToggle.vue";
   width: min(100%, 400px); padding: 32px; background: var(--surface);
   border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--shadow-xs);
 }
+@media (max-width: 480px) {
+  .auth-top { padding-inline: 16px; }
+  .auth-main { padding: 20px 16px; }
+  .card { padding: 24px 20px; }
+}
 </style>

@@ -77,11 +77,17 @@ async function onSubmit(): Promise<void> {
 .lookup-result { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; font-size: 13px; }
 .lookup-result.err { color: var(--text-error); }
 .lookup-result.miss { color: var(--muted); }
-.lookup-link { font-weight: 600; }
+.lookup-link { min-width: 0; max-width: 100%; overflow-wrap: anywhere; font-weight: 600; }
 .pill {
   display: inline-flex; padding: 3px 9px; border-radius: 999px;
   font-size: 12px; line-height: 16px; font-weight: 600;
 }
 .pill.ok { background: var(--bg-badge-success); color: var(--text-success); }
 .pill.neutral { background: var(--surface-soft); color: var(--text-secondary); }
+@media (max-width: 560px) {
+  .lookup-form { align-items: stretch; }
+  .lookup-form > label, .lookup-form > input { flex: 1 1 100%; }
+  .lookup-form > label { white-space: normal; }
+  .lookup-form > button { justify-self: flex-start; }
+}
 </style>

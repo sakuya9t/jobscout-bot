@@ -77,4 +77,5 @@ async function onSubmit(): Promise<void> {
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 .status { font-size: 13px; color: var(--muted); }
 .status.ok { color: var(--text-success); }
+@media (max-width: 560px) { .surface { padding: 16px; } }
 </style>

@@ -184,6 +184,7 @@ async function logout(): Promise<void> {
   display: flex; align-items: flex-start; justify-content: space-between; gap: 16px;
   padding: 24px 24px 0;
 }
+.view-header > div { min-width: 0; }
 .view-header h1 { margin: 0 0 4px; }
 :deep(.panel), .workspace > :deep(section) { padding: 16px 24px 24px; }
 
@@ -226,5 +227,10 @@ async function logout(): Promise<void> {
   /* Toggle open: reveal the menu, hide the content. */
   .dashboard.nav-open .sidebar { display: flex; }
   .dashboard.nav-open .workspace { display: none; }
+}
+@media (max-width: 560px) {
+  .view-header { padding: 20px 16px 0; }
+  .view-header h1, .view-header .muted { overflow-wrap: anywhere; }
+  :deep(.panel), .workspace > :deep(section) { padding: 14px 16px 20px; }
 }
 </style>

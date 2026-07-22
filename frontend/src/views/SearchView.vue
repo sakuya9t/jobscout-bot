@@ -21,4 +21,5 @@ import JobUrlLookup from "@/components/jobs/JobUrlLookup.vue";
   padding: 20px; box-shadow: var(--shadow-xs);
 }
 .hint { margin-top: 14px; font-size: 13px; }
+@media (max-width: 560px) { .surface { padding: 16px; } }
 </style>
