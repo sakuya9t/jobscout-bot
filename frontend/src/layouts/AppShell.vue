@@ -15,13 +15,13 @@
           <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
         </svg>
       </button>
-      <RouterLink class="brand-mark" to="/app/jobs">JobScout</RouterLink>
+      <RouterLink class="brand-mark" to="/app/jobs" aria-label="JobScout home"><BrandMark /></RouterLink>
     </header>
 
     <aside class="sidebar">
       <div class="sidebar-top">
         <div>
-          <RouterLink class="brand-mark" to="/app/jobs">JobScout</RouterLink>
+          <RouterLink class="brand-mark" to="/app/jobs" aria-label="JobScout home"><BrandMark /></RouterLink>
           <div class="account">{{ auth.user?.email }}</div>
         </div>
         <ThemeToggle />
@@ -79,6 +79,7 @@ import { computed, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { api } from "@/api/client";
 import { useAuthStore } from "@/stores/auth";
+import BrandMark from "@/components/BrandMark.vue";
 import ThemeToggle from "@/components/ThemeToggle.vue";
 
 const route = useRoute();
@@ -144,7 +145,11 @@ async function logout(): Promise<void> {
   padding: 0 4px 18px;
   border-bottom: 1px solid var(--line);
 }
-.brand-mark { display: inline-block; color: var(--brand-primary); font-size: 18px; line-height: 28px; font-weight: 700; text-decoration: none; }
+.brand-mark {
+  --brand-icon-size: 24px;
+  display: inline-flex; color: var(--brand-primary); font-size: 18px;
+  line-height: 28px; font-weight: 700; text-decoration: none;
+}
 .account { color: var(--muted); font-size: 11px; line-height: 16px; word-break: break-word; }
 .nav-stack { display: grid; gap: 18px; }
 .nav-section { display: grid; gap: 6px; }

@@ -1,0 +1,27 @@
+{
+  "name": "JobScout",
+  "short_name": "JobScout",
+  "description": "AI-powered job discovery, matching, and application preparation.",
+  "id": "/app/",
+  "start_url": "/app/jobs",
+  "scope": "/app/",
+  "display": "standalone",
+  "background_color": "#F5F7FA",
+  "theme_color": "#6366F1",
+  "orientation": "any",
+  "categories": ["business", "productivity"],
+  "icons": [
+    {
+      "src": "/static/icons/icon-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/static/icons/icon-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

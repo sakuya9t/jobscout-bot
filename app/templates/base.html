@@ -3,7 +3,18 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="application-name" content="JobScout" />
+  <meta name="apple-mobile-web-app-title" content="JobScout" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="theme-color" content="#6366F1" />
+  <meta name="msapplication-TileColor" content="#6366F1" />
   <title>{% block title %}JobScout{% endblock %}</title>
+  <link rel="icon" type="image/png" sizes="16x16" href="/static/icons/icon-16x16.png" />
+  <link rel="icon" type="image/png" sizes="32x32" href="/static/icons/icon-32x32.png" />
+  <link rel="icon" type="image/png" sizes="48x48" href="/static/icons/icon-48x48.png" />
+  <link rel="icon" href="/static/icons/jobscout.ico" sizes="any" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/static/icons/icon-180x180.png" />
+  <link rel="manifest" href="/static/manifest.webmanifest" />
   <script>
     (() => {
       const prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;

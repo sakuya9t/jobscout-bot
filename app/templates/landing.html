@@ -13,7 +13,13 @@
     background:color-mix(in srgb, var(--bg-page) 88%, transparent);
     backdrop-filter:blur(14px);
   }
-  .landing-brand { color:var(--brand-primary); font-size:20px; font-weight:800; text-decoration:none; }
+  .landing-brand {
+    display:inline-flex; align-items:center; gap:8px; color:var(--brand-primary);
+    font-size:20px; font-weight:800; text-decoration:none;
+  }
+  .brand-icon {
+    width:26px; height:26px; flex:0 0 auto; border-radius:6px;
+  }
   .landing-links { display:flex; align-items:center; gap:28px; font-size:13px; font-weight:500; }
   .landing-actions { display:flex; align-items:center; gap:12px; }
   .landing-actions .ghost { border:0; padding-inline:10px; }
@@ -99,7 +105,11 @@
   .preview-side {
     border-right:1px solid var(--border-default); padding:20px 14px; background:var(--bg-sidebar);
   }
-  .preview-logo { color:var(--brand-primary); font-size:14px; font-weight:800; margin-bottom:6px; }
+  .preview-logo {
+    display:flex; align-items:center; gap:6px; color:var(--brand-primary);
+    font-size:14px; font-weight:800; margin-bottom:6px;
+  }
+  .preview-logo .brand-icon { width:19px; height:19px; border-radius:4px; }
   .preview-email { color:var(--text-secondary); font-size:10px; margin-bottom:20px; overflow:hidden; text-overflow:ellipsis; }
   .preview-section { color:var(--text-sidebar-section); font-size:9px; font-weight:700; text-transform:uppercase; margin:16px 8px 7px; }
   .preview-nav { display:grid; gap:6px; }
@@ -246,7 +256,10 @@
 </style>
 <div class="landing-shell">
   <nav class="landing-nav" aria-label="Landing">
-    <a class="landing-brand" href="/">JobScout</a>
+    <a class="landing-brand" href="/" aria-label="JobScout home">
+      <img class="brand-icon" src="/static/icons/icon-48x48.png" alt="" width="26" height="26" />
+      <span>JobScout</span>
+    </a>
     <div class="landing-links">
       <a href="#workflow">How it works</a>
       <a href="#features">Features</a>
@@ -292,7 +305,10 @@
         </div>
         <div class="preview-app">
           <aside class="preview-side">
-            <div class="preview-logo">JobScout</div>
+            <div class="preview-logo">
+              <img class="brand-icon" src="/static/icons/icon-48x48.png" alt="" width="19" height="19" />
+              <span>JobScout</span>
+            </div>
             <div class="preview-email">you@example.com</div>
             <div class="preview-section">Workspace</div>
             <div class="preview-nav">
