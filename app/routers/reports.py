@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from ..auth import get_current_user
 from ..db import get_db
@@ -65,10 +65,14 @@ def get_job_list_runs(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    # The stored item_count stands in for the item list itself, which is never loaded
+    # here (a user can have hundreds of ~0.4 MB snapshots). A row saved before the
+    # column existed and not yet backfilled loads its items on access instead.
     snapshots = list(
         db.scalars(
             select(JobListSnapshot)
             .where(JobListSnapshot.user_id == user.id)
+            .options(defer(JobListSnapshot.items_json))
             .order_by(JobListSnapshot.created_at.desc(), JobListSnapshot.id.desc())
         )
     )
@@ -79,7 +83,10 @@ def get_job_list_runs(
             new_positions=snapshot.new_positions,
             scored=snapshot.scored,
             filtered=snapshot.filtered,
-            total=len(reporter.job_list_items(snapshot)),
+            total=(
+                snapshot.item_count if snapshot.item_count is not None
+                else len(reporter.job_list_items(snapshot))
+            ),
             has_errors=bool(reporter.job_list_errors(snapshot)),
         )
         for snapshot in snapshots
@@ -118,6 +125,7 @@ def get_latest_job_list(
     snapshot = db.scalar(
         select(JobListSnapshot)
         .where(JobListSnapshot.user_id == user.id)
+        .options(defer(JobListSnapshot.items_json))  # only its stats are shown here
         .order_by(JobListSnapshot.created_at.desc(), JobListSnapshot.id.desc())
         .limit(1)
     )

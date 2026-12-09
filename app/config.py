@@ -163,6 +163,13 @@ class Settings(BaseSettings):
     # Stage-1 relevance filtering is batched: one cheap call screens this many
     # postings at once (returns a verdict per posting), cutting filter calls ~Nx.
     score_filter_batch_size: int = 10
+    # How many filter batches may run ahead of the batch being scored. The filter calls
+    # run on one background thread, in batch order with byte-identical prompts, so the
+    # cheap model's latency hides behind the slower scoring calls without changing what
+    # either model sees. A drain then has at most 2 requests in flight (one filter, one
+    # scoring); at a run deadline up to this many already-sent filter calls are
+    # discarded. 0 = fully sequential (filter, then score, then the next filter).
+    score_filter_lookahead: int = 2
     # Stage-2 scoring is also batched: after the cheap filter passes postings,
     # one expensive request scores this many postings against the resume.
     score_batch_size: int = 10

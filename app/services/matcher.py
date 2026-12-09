@@ -10,13 +10,17 @@ import logging
 import re
 import threading
 import time
+from collections import deque
+from collections.abc import Callable, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime
 
 from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy import delete, select
+from sqlalchemy import delete, exists, func, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from ..config import settings
 from ..db import session_scope
@@ -404,21 +408,74 @@ def _parse_filter_batch(text: str, positions: list[Position]) -> dict[int, tuple
     return verdicts
 
 
-def _filter_batch(
-    client: OllamaClient, interest: Interest, positions: list[Position]
-) -> tuple[dict[int, tuple[bool, str]], str | None]:
-    """Stage 1 (cheap model), batched: one call screens ``positions``. Returns
-    ``({pos_id: (matches, reason)}, None)`` or ``({}, message)`` on a terminal error."""
-    if not positions:
-        return {}, None
+FilterVerdicts = tuple[dict[int, tuple[bool, str]], str | None]
+
+
+def _filter_reply(call: Callable[[], str], positions: list[Position]) -> FilterVerdicts:
+    """Stage 1 (cheap model), batched: ``call`` makes the one filter request that screens
+    ``positions`` and returns the reply text. Returns ``({pos_id: (matches, reason)},
+    None)`` or ``({}, message)`` on a terminal error."""
     try:
-        text = client.chat_text(FILTER_SYSTEM_PROMPT, _build_filter_batch_prompt(interest, positions))
+        text = call()
     except OllamaBudgetError:
         raise  # recoverable: let the run abort cleanly without poisoning postings
     except OllamaError as exc:
         log.warning("batch filter failed (%d postings): %s", len(positions), exc)
         return {}, f"Filtering failed: {exc}"
     return _parse_filter_batch(text, positions), None
+
+
+def _filtered_batches(
+    client: OllamaClient,
+    interest: Interest,
+    id_batches: Sequence[list[int]],
+    load: Callable[[list[int]], list[Position]],
+    lookahead: int,
+) -> Iterator[tuple[list[Position], dict[int, tuple[bool, str]], str | None]]:
+    """Yield ``(positions, verdicts, error)`` for each batch of position ids, in order,
+    running the filter calls of up to ``lookahead`` later batches on one background
+    thread while the caller scores the current one. Loading positions and building
+    prompts stay on the caller's thread (the only one that touches the session), and the
+    single worker sends the calls in batch order, so the model receives exactly the
+    requests the sequential loop sends. ``lookahead`` 0 calls inline, with no thread.
+    Close the generator to stop: calls not yet started are cancelled, and one already
+    in flight finishes in the background with its reply discarded. After a budget
+    error no later call is sent, exactly as the sequential loop stops there."""
+    pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="filter-ahead") if lookahead > 0 else None
+    stop = threading.Event()
+
+    def call_ahead(prompt: str) -> str:
+        if stop.is_set():  # an earlier call hit the budget, or the drain stopped
+            raise OllamaBudgetError("filter call skipped: the drain is stopping")
+        try:
+            return client.chat_text(FILTER_SYSTEM_PROMPT, prompt)
+        except OllamaBudgetError:
+            stop.set()
+            raise
+
+    queue: deque = deque()
+    nxt = 0
+    try:
+        while queue or nxt < len(id_batches):
+            while nxt < len(id_batches) and len(queue) <= lookahead:
+                positions = load(id_batches[nxt])
+                nxt += 1
+                prompt = _build_filter_batch_prompt(interest, positions)
+                future = pool.submit(call_ahead, prompt) if pool is not None and positions else None
+                queue.append((positions, prompt, future))
+            positions, prompt, future = queue.popleft()
+            if not positions:
+                yield positions, {}, None
+                continue
+            call = future.result if future is not None else (
+                lambda p=prompt: client.chat_text(FILTER_SYSTEM_PROMPT, p)
+            )
+            verdicts, error = _filter_reply(call, positions)
+            yield positions, verdicts, error
+    finally:
+        stop.set()
+        if pool is not None:
+            pool.shutdown(wait=False, cancel_futures=True)
 
 
 def _flush_match(db: Session, result: MatchResult) -> bool:
@@ -632,16 +689,29 @@ def _upsert_positions(db: Session, company: Company) -> tuple[list[Position], li
     # freshly-inserted rows and previously-stored description-less ones (backfill).
     needs_desc: list[tuple[Position, str]] = []
     detail_desc = company.ats_type in ("eightfold", "uber")
-    existing = {
-        p.external_id: p
-        for p in db.scalars(select(Position).where(Position.company_id == company.id))
-    }
+    # Stored rows are only needed for dedupe, removal reconciliation and the heal check
+    # below, so leave the (large) description column unloaded; ``described`` carries
+    # just whether one exists.
+    existing: dict[str, Position] = {}
+    undescribed_ids: set[int] = set()
+    for p, described in db.execute(
+        select(Position, described_clause())
+        .where(Position.company_id == company.id)
+        .options(defer(Position.description))
+    ):
+        existing[p.external_id] = p
+        if not described:
+            undescribed_ids.add(p.id)
     for sp in scraped:
         known = existing.get(sp.external_id)
         if known is not None:
             # Heal a stored row that has no description once the detail fetch can
             # supply one (e.g. the whole eightfold board predates this fix).
-            if detail_desc and sp.url and not (known.description or "").strip():
+            blank = (
+                known.id in undescribed_ids if known.id is not None  # stored row
+                else not (known.description or "").strip()  # repeated id in this scrape
+            )
+            if detail_desc and sp.url and blank:
                 needs_desc.append((known, sp.url))
             continue
         pos = Position(
@@ -884,13 +954,53 @@ def _active_inputs(db: Session, user: User) -> tuple[Resume | None, list[Interes
     return resume, interests, _user_companies(db, user)
 
 
-def _described(positions: list[Position]) -> list[Position]:
-    """Postings with a real scraped description, newest first. Description-less
-    postings (generic HTML-fallback nav links) are never scored — the LLM would
-    only read "(no description scraped)" — so they're excluded from the backlog."""
-    described = [p for p in positions if (p.description or "").strip()]
-    described.sort(key=lambda p: p.first_seen_at or utcnow(), reverse=True)
-    return described
+def described_clause():
+    """WHERE clause: the position has a real scraped description. Description-less
+    postings (generic HTML-fallback nav links) are never scored — the LLM would only
+    read "(no description scraped)" — so they're excluded from the backlog. Matches
+    Python's ``(p.description or "").strip()`` exactly because blank descriptions are
+    stored as NULL (``Position``'s validator, plus ``db._null_blank_descriptions`` for
+    older rows), and ``<> ''`` never has to read the text itself."""
+    return Position.description.is_not(None) & (Position.description != "")
+
+
+def _scoring_pool_clause(company_ids: list[int]):
+    """WHERE clause: the positions a user's backlog is drawn from — listed (not removed),
+    described postings of their active companies."""
+    return (
+        Position.company_id.in_(company_ids)
+        & Position.removed_at.is_(None)
+        & described_clause()
+    )
+
+
+def _pending_postings(
+    db: Session, user: User, resume: Resume, interest: Interest, company_ids: list[int]
+) -> list:
+    """The postings still to be evaluated against ``interest``, newest first: the
+    scoring pool minus pairs already settled for this resume. Returns light rows (id +
+    the fields the exclude-keyword prefilter reads), not descriptions — those are
+    loaded a batch at a time by ``_load_positions``, so a drain's memory is bounded by
+    the batch rather than by the catalog."""
+    settled = exists().where(
+        MatchResult.position_id == Position.id,
+        MatchResult.user_id == user.id,
+        MatchResult.resume_id == resume.id,
+        MatchResult.interest_id == interest.id,
+        _settled_clause(),
+    )
+    return db.execute(
+        select(Position.id, Position.title, Position.location, Position.department)
+        .where(_scoring_pool_clause(company_ids), ~settled)
+        .order_by(Position.first_seen_at.desc(), Position.id)
+    ).all()
+
+
+def _load_positions(db: Session, ids: list[int]) -> list[Position]:
+    """Load ``ids`` as full Position rows, in the given order (skipping any deleted
+    since they were listed)."""
+    by_id = {p.id: p for p in db.scalars(select(Position).where(Position.id.in_(ids)))}
+    return [by_id[i] for i in ids if i in by_id]
 
 
 def scrape_only(db: Session, user: User, res: RunResult | None = None) -> RunResult:
@@ -928,32 +1038,29 @@ def count_pending(db: Session, user: User) -> int:
     resume, interests, companies = _active_inputs(db, user)
     if not resume or not interests or not companies:
         return 0
-    company_ids = [c.id for c in companies]
-    described_ids = {
-        p.id for p in db.scalars(
-            select(Position).where(
-                Position.company_id.in_(company_ids), Position.removed_at.is_(None)
-            )
-        )
-        if (p.description or "").strip()
-    }
-    if not described_ids:
+    # Two COUNTs in SQL. This runs on every dashboard status poll, so it must not pull
+    # the catalog (and its descriptions) into Python.
+    pool = _scoring_pool_clause([c.id for c in companies])
+    described = db.scalar(select(func.count()).select_from(Position).where(pool)) or 0
+    if not described:
         return 0
     interest_ids = [i.id for i in interests]
     # Count only *settled* pairs as filled; a still-retryable error-marker stays in the
-    # backlog (it'll be re-scored), so it must NOT be counted here.
-    filled = sum(
-        1
-        for pid, iid in db.execute(
-            select(MatchResult.position_id, MatchResult.interest_id).where(
-                MatchResult.user_id == user.id,
-                MatchResult.resume_id == resume.id,
-                MatchResult.interest_id.in_(interest_ids),
-            ).where(_settled_clause())
+    # backlog (it'll be re-scored), so it must NOT be counted here. uq_match_unique
+    # makes each settled pair one row.
+    filled = db.scalar(
+        select(func.count())
+        .select_from(MatchResult)
+        .join(Position, MatchResult.position_id == Position.id)
+        .where(
+            MatchResult.user_id == user.id,
+            MatchResult.resume_id == resume.id,
+            MatchResult.interest_id.in_(interest_ids),
+            _settled_clause(),
+            pool,
         )
-        if pid in described_ids
-    )
-    return len(described_ids) * len(interest_ids) - filled
+    ) or 0
+    return described * len(interest_ids) - filled
 
 
 def _past_deadline(deadline: float | None) -> bool:
@@ -1021,24 +1128,6 @@ def _score_locked(
         return
 
     company_ids = [c.id for c in companies]
-    described = _described(
-        list(db.scalars(
-            select(Position).where(
-                Position.company_id.in_(company_ids), Position.removed_at.is_(None)
-            )
-        ))
-    )
-    # Pairs already settled for this resume — skip them. A still-retryable error-marker
-    # is NOT settled, so its pair re-enters the candidate set and is re-scored.
-    already = {
-        (m.position_id, m.interest_id)
-        for m in db.scalars(
-            select(MatchResult).where(
-                MatchResult.user_id == user.id, MatchResult.resume_id == resume.id
-            ).where(_settled_clause())
-        )
-    }
-
     batch_size = max(1, settings.score_filter_batch_size)
     score_batch_size = max(1, settings.score_batch_size)
     filter_model = filter_client.model  # the model name we tag filter-rejects with
@@ -1053,58 +1142,62 @@ def _score_locked(
             if _past_deadline(deadline):
                 res.time_exhausted = True
                 return
-            candidates: list[Position] = []
-            for pos in described:
-                if (pos.id, interest.id) in already:
-                    continue
-                if not _passes_prefilter(pos, interest):  # explicit exclude keyword
-                    _persist_exclude_reject(db, user, resume, interest, pos)
+            # Pairs already settled for this resume are skipped. A still-retryable
+            # error-marker is NOT settled, so its pair is re-scored.
+            candidate_ids: list[int] = []
+            for row in _pending_postings(db, user, resume, interest, company_ids):
+                if not _passes_prefilter(row, interest):  # explicit exclude keyword
+                    _persist_exclude_reject(db, user, resume, interest, row)
                     excluded += 1
                     continue
-                candidates.append(pos)
+                candidate_ids.append(row.id)
             db.commit()  # persist exclude markers (so they leave the backlog)
 
-            idx = 0
-            while idx < len(candidates):
-                # Stop cleanly at the run budget — the previous batch is already
-                # committed, so the remaining backlog finishes on the next run.
-                if _past_deadline(deadline):
-                    res.time_exhausted = True
-                    return
-                batch = candidates[idx : idx + batch_size]
-                idx += len(batch)
-
-                # Stage 1 — batched cheap relevance filter.
-                verdicts, ferr = _filter_batch(filter_client, interest, batch)
-                if ferr is not None:
-                    res.add_error(ferr)
-                    for pos in batch:  # marker so the batch isn't re-billed every run
-                        _persist_error_marker(db, user, resume, interest, pos, ferr)
-                    db.commit()
-                    continue
-                survivors: list[Position] = []
-                for pos in batch:
-                    matches, reason = verdicts[pos.id]
-                    if not matches:
-                        _persist_filter_reject(db, user, resume, interest, pos, reason, filter_model)
-                        res.filtered += 1
+            id_batches = [
+                candidate_ids[i : i + batch_size] for i in range(0, len(candidate_ids), batch_size)
+            ]
+            # Stage 1 — batched cheap relevance filter, running ahead of stage 2.
+            with closing(_filtered_batches(
+                filter_client, interest, id_batches,
+                lambda ids: _load_positions(db, ids),
+                max(0, settings.score_filter_lookahead),
+            )) as filtered:
+                for _ in id_batches:
+                    # Stop cleanly at the run budget — the previous batch is already
+                    # committed, so the remaining backlog finishes on the next run.
+                    if _past_deadline(deadline):
+                        res.time_exhausted = True
+                        return
+                    batch, verdicts, ferr = next(filtered)
+                    if ferr is not None:
+                        res.add_error(ferr)
+                        for pos in batch:  # marker so the batch isn't re-billed every run
+                            _persist_error_marker(db, user, resume, interest, pos, ferr)
+                        db.commit()
                         continue
-                    survivors.append(pos)
+                    survivors: list[Position] = []
+                    for pos in batch:
+                        matches, reason = verdicts[pos.id]
+                        if not matches:
+                            _persist_filter_reject(db, user, resume, interest, pos, reason, filter_model)
+                            res.filtered += 1
+                            continue
+                        survivors.append(pos)
 
-                # Stage 2 — expensive resume<->role scoring for survivors only.
-                for start in range(0, len(survivors), score_batch_size):
-                    score_batch = survivors[start : start + score_batch_size]
-                    match_ids, serr = _score_postings(
-                        score_client, db, user, resume, interest, score_batch,
-                        single=False, write_markers=True,
-                    )
-                    res.scored += len(match_ids)
-                    res.match_ids.extend(match_ids)
-                    if serr is not None:
-                        res.add_error(serr)
-                # Commit per batch so the write lock is released between calls and
-                # partial progress (incl. markers) survives a crash mid-drain.
-                db.commit()
+                    # Stage 2 — expensive resume<->role scoring for survivors only.
+                    for start in range(0, len(survivors), score_batch_size):
+                        score_batch = survivors[start : start + score_batch_size]
+                        match_ids, serr = _score_postings(
+                            score_client, db, user, resume, interest, score_batch,
+                            single=False, write_markers=True,
+                        )
+                        res.scored += len(match_ids)
+                        res.match_ids.extend(match_ids)
+                        if serr is not None:
+                            res.add_error(serr)
+                    # Commit per batch so the write lock is released between calls and
+                    # partial progress (incl. markers) survives a crash mid-drain.
+                    db.commit()
     except OllamaBudgetError as exc:
         # Quota ran out. Discard the half-processed batch (no markers written, so the
         # remaining postings re-score automatically once quota is back), then surface

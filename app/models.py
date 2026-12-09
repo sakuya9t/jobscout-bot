@@ -14,10 +14,17 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
 )
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, validates
 
 from .crypto import EncryptedString
 from .timeutil import utcnow
+
+# Every character ``str.strip()`` removes (``str.isspace()``), so SQL can apply the
+# same notion of "blank" as Python (see ``Position.description`` and db.init_db).
+BLANK_CHARS = (
+    "\t\n\x0b\x0c\r\x1c\x1d\x1e\x1f \x85\xa0      "
+    "          　"
+)
 
 
 class Base(DeclarativeBase):
@@ -120,6 +127,10 @@ class JobListSnapshot(Base):
     filtered: Mapped[int] = mapped_column(Integer, default=0)
     errors: Mapped[str | None] = mapped_column(Text)
     items_json: Mapped[str] = mapped_column(Text, default="[]")
+    # len(items_json) as a list, stored so the saved-runs list needn't load and parse
+    # every snapshot (each can hold up to 500 items, ~0.4 MB). NULL only on rows from
+    # before the column existed, until db._backfill_snapshot_counts fills them.
+    item_count: Mapped[int | None] = mapped_column(Integer)
 
     user: Mapped[User] = relationship(back_populates="job_list_snapshots")
 
@@ -322,6 +333,15 @@ class Position(Base):
     application_kits: Mapped[list[ApplicationKit]] = relationship(
         back_populates="position", cascade="all, delete-orphan"
     )
+
+    @validates("description")
+    def _blank_description_is_null(self, _key: str, value: str | None) -> str | None:
+        """Store a blank (empty / whitespace-only) description as NULL. Every reader
+        already treats blank like missing (``(p.description or "").strip()``); keeping
+        that invariant in the data is what lets SQL test "has a description" with a
+        cheap ``IS NOT NULL AND <> ''`` (see ``matcher.described_clause``) instead of
+        reading every description back into Python."""
+        return value if value is None or value.strip() else None
 
 
 class MatchResult(Base):

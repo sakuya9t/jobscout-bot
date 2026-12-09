@@ -299,17 +299,67 @@ def _migrate_user_presets(db: Session) -> None:
     db.flush()
 
 
+def _null_blank_descriptions(db: Session) -> int:
+    """Normalize legacy blank (empty / whitespace-only) position descriptions to NULL,
+    the invariant ``Position``'s description validator keeps for every new write. With
+    it in place a cheap ``description <> ''`` test agrees exactly with Python's
+    ``(description or "").strip()`` (see ``matcher.described_clause``). Idempotent;
+    trims with Python's own whitespace set so SQL and Python agree on "blank". It reads
+    every description (~1.3 s for 63k postings on Postgres), so init_db runs it only on
+    the upgrade that introduced the invariant."""
+    from sqlalchemy import func, update
+
+    from .models import BLANK_CHARS, Position
+
+    trim = func.btrim if db.get_bind().dialect.name == "postgresql" else func.trim
+    return db.execute(
+        update(Position)
+        .where(Position.description.is_not(None), trim(Position.description, BLANK_CHARS) == "")
+        .values(description=None)
+        .execution_options(synchronize_session=False)
+    ).rowcount or 0
+
+
+def _backfill_snapshot_counts(db: Session) -> int:
+    """Fill ``JobListSnapshot.item_count`` on rows saved before the column existed,
+    parsing each such snapshot once. Idempotent; a no-op after the first boot."""
+    from sqlalchemy import update
+
+    from .models import JobListSnapshot
+    from .services.reporter import job_list_items
+
+    todo = db.execute(
+        select(JobListSnapshot.id, JobListSnapshot.items_json)
+        .where(JobListSnapshot.item_count.is_(None))
+        .execution_options(yield_per=50)
+    )
+    counts = [(sid, len(job_list_items(JobListSnapshot(items_json=items)))) for sid, items in todo]
+    for sid, n in counts:
+        db.execute(update(JobListSnapshot).where(JobListSnapshot.id == sid).values(item_count=n))
+    return len(counts)
+
+
 def init_db() -> None:
     """Create all tables, bring an existing DB up to the current schema, seed
     preset companies, and run the one-time preset migration. Import models first
     so they register with the metadata."""
     from . import models  # noqa: F401
 
+    # The blank-description invariant shipped together with job_list_snapshots.item_count,
+    # so a snapshots table without that column is a database written before it: clean
+    # its descriptions once, on this upgrade (a new database has no legacy rows).
+    insp = inspect(engine)
+    upgrading = insp.has_table("job_list_snapshots") and "item_count" not in {
+        c["name"] for c in insp.get_columns("job_list_snapshots")
+    }
     models.Base.metadata.create_all(bind=engine)
     _reconcile_schema(engine)  # add columns/indexes create_all can't add to existing tables
     with session_scope() as db:
         seed_presets(db)
         _migrate_user_presets(db)
+        if upgrading:
+            _null_blank_descriptions(db)
+        _backfill_snapshot_counts(db)
 
 
 def get_db() -> Iterator[Session]:

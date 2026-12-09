@@ -6,7 +6,7 @@ import json
 from datetime import date, datetime, timedelta
 
 from sqlalchemy import case, func, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from ..models import (
     Application,
@@ -234,15 +234,25 @@ def build_report(
     something; the Telegram push leaves it 0 so it stays threshold-only.
     ``include_below_threshold`` returns the whole ranked list, preserving the
     below-threshold tag; this powers the dashboard job-list history.
-    ``on_date`` restricts to matches scored that UTC day (the daily push)."""
+    ``on_date`` restricts to matches scored that UTC day (the daily push).
+
+    Only the rows returned are fetched: the threshold split and both limits run in
+    SQL, and the position's description (unused here) is never loaded. Equal scores
+    rank newest first, so the cut at ``limit`` is deterministic."""
     stmt = (
         select(MatchResult, Position, Company)
         .join(Position, MatchResult.position_id == Position.id)
         .join(Company, Position.company_id == Company.id)
+        .options(defer(Position.description))
         .where(MatchResult.user_id == user.id, MatchResult.passed_filter == True)  # noqa: E712
         .where(_visible_positions_clause(user))
         .where(_followed_companies_clause(user))
-        .order_by(MatchResult.match_score.desc(), MatchResult.win_probability.desc())
+        .order_by(
+            MatchResult.match_score.desc(),
+            MatchResult.win_probability.desc(),
+            MatchResult.created_at.desc(),
+            MatchResult.id.desc(),
+        )
     )
     if on_date is not None:
         # created_at is stored naive-UTC; filter by the [midnight, +1 day) UTC
@@ -253,29 +263,33 @@ def build_report(
             MatchResult.created_at >= day_start,
             MatchResult.created_at < day_start + timedelta(days=1),
         )
-    rows = db.execute(stmt).all()
-
-    # Per-interest thresholds, for when min_score isn't overridden.
+    # Per-interest thresholds, for when min_score isn't overridden (70 for a match
+    # whose interest is gone). ``cutoff`` is the same rule as a SQL expression.
     thresholds = {i.id: i.min_score for i in db.scalars(select(Interest).where(Interest.user_id == user.id))}
+    cutoff = min_score if min_score is not None else func.coalesce(
+        select(Interest.min_score)
+        .where(Interest.id == MatchResult.interest_id, Interest.user_id == user.id)
+        .scalar_subquery(),
+        70,
+    )
 
-    all_ranked: list[dict] = []
-    above: list[dict] = []
-    below: list[dict] = []
-    for match, pos, company in rows:
-        threshold = min_score if min_score is not None else thresholds.get(match.interest_id, 70)
-        is_below = match.match_score < threshold
-        row = _match_row(match, pos, company, below_threshold=is_below)
-        all_ranked.append(row)
-        (below if is_below else above).append(row)
+    def fetch(query, n: int) -> list[dict]:
+        if n <= 0:
+            return []
+        out = []
+        for match, pos, company in db.execute(query.limit(n)).all():
+            threshold = min_score if min_score is not None else thresholds.get(match.interest_id, 70)
+            out.append(_match_row(match, pos, company, below_threshold=match.match_score < threshold))
+        return out
 
     if include_below_threshold:
-        return all_ranked[:limit]
+        return fetch(stmt, limit)
 
-    report = above[:limit]
+    report = fetch(stmt.where(MatchResult.match_score >= cutoff), limit)
     if len(report) < min_results:
-        # Backfill with the highest-scoring below-threshold matches (rows are
-        # already score-ordered) so the dashboard always shows something.
-        report = report + below[: min_results - len(report)]
+        # Backfill with the highest-scoring below-threshold matches so the dashboard
+        # always shows something.
+        report += fetch(stmt.where(MatchResult.match_score < cutoff), min_results - len(report))
     return report
 
 
@@ -632,6 +646,7 @@ def record_job_list_snapshot(db: Session, user: User, result) -> JobListSnapshot
         filtered=getattr(result, "filtered", 0),
         errors=json.dumps(result.errors),
         items_json=json.dumps([_match_out_payload(m) for m in report]),
+        item_count=len(report),
     )
     db.add(snapshot)
     db.flush()
