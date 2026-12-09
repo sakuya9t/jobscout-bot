@@ -11,6 +11,9 @@ Commands:
   queue-log        Tail the scoring-queue trace (scoring_events) for debugging a flaky
                    drain: e.g. `jobscout queue-log --user 1` or `--event error`.
   init-db          Create database tables.
+  prune            Apply retention: drop LLM logs and scoring events past their age
+                   limit and saved job-list runs past the per-user cap (run-daily and
+                   the in-process daily job do this before scraping).
   encrypt-secrets  Encrypt the telegram-token / LLM-key columns at rest (one-time,
                    idempotent migration; widens the columns on Postgres first).
   health           Check DB + Ollama connectivity.
@@ -60,6 +63,7 @@ def cmd_run_daily(_: argparse.Namespace) -> int:
     from .services import matcher, scoring_queue
 
     init_db()
+    _prune()
     summaries = matcher.scrape_for_all_users()
     new = sum(s.new_positions for s in summaries.values())
     errors = [e for s in summaries.values() for e in s.errors]
@@ -158,6 +162,36 @@ def cmd_queue_log(args: argparse.Namespace) -> int:
             user = "" if r.user_id is None else str(r.user_id)
             print(f"{ts:<19}  {user:>4}  {r.event:<9}  {trans:<18}  {att:>3}  "
                   f"{(r.worker or ''):<16}  {r.detail or ''}")
+    return 0
+
+
+def _prune():
+    """Apply retention before the daily scrape; a failure is reported, not fatal."""
+    from .db import session_scope
+    from .services import retention
+
+    try:
+        with session_scope() as db:
+            return retention.prune(db)
+    except Exception as exc:
+        print(f"Retention prune failed: {exc}", file=sys.stderr)
+        return None
+
+
+def cmd_prune(_: argparse.Namespace) -> int:
+    from .config import settings
+    from .db import init_db
+
+    init_db()
+    summary = _prune()
+    if summary is None:
+        return 1
+    print(
+        f"Deleted {summary.llm_logs} llm_logs (older than {settings.llm_log_retention_days}d), "
+        f"{summary.scoring_events} scoring_events (older than "
+        f"{settings.scoring_event_retention_days}d), {summary.job_list_snapshots} saved runs "
+        f"(beyond the newest {settings.job_list_snapshots_per_user} per user). 0 = rule off."
+    )
     return 0
 
 
@@ -538,6 +572,10 @@ def main() -> None:
         help="Drain the matching backlog for all users (bounded; cron-friendly)",
     ).set_defaults(func=cmd_run_scoring)
     sub.add_parser("init-db", help="Create database tables").set_defaults(func=cmd_init_db)
+    sub.add_parser(
+        "prune",
+        help="Delete old LLM logs, scoring events and saved runs (run-daily does this too)",
+    ).set_defaults(func=cmd_prune)
     sub.add_parser(
         "encrypt-secrets",
         help="Encrypt telegram_bot_token + llm api_key at rest (idempotent one-time migration)",

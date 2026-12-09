@@ -9,7 +9,7 @@ from ..auth import get_current_user
 from ..db import get_db
 from ..models import Company, JobListSnapshot, User
 from ..schemas import EvaluationStatus, JobListOut, JobListRunOut, MatchOut, RunSummary
-from ..services import evaluator, matcher, reporter
+from ..services import evaluator, matcher, reporter, scoring_queue
 
 router = APIRouter(prefix="/api", tags=["run"])
 _JOB_LIST_RESPONSE_LIMIT = 500
@@ -43,7 +43,7 @@ def evaluation_status(
     drain is actively running. Polled by the dashboard backlog indicator."""
     return EvaluationStatus(
         pending=matcher.count_pending(db, user),
-        in_progress=user.id in evaluator.active_users(),
+        in_progress=scoring_queue.is_active(db, user.id),
     )
 
 

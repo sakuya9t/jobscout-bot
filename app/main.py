@@ -140,10 +140,27 @@ def health() -> dict:
 # can't shadow /api/*, /health, or the still-server-rendered pages (/, /login,
 # /positions/{id}, /companies/{id}). Broaden this at the final cutover.
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
+# Vite content-hashes every file under assets/, so a URL there never changes content:
+# browsers may keep it for a year without asking. Everything else (index.html, icons,
+# the manifest) keeps its name across builds, so it is revalidated on each use (a 304
+# via ETag when unchanged). Without an explicit header a browser may cache index.html
+# heuristically and ask for hashed bundles a newer build has deleted.
+_IMMUTABLE = "public, max-age=31536000, immutable"
+_REVALIDATE = "no-cache"
+
+
+class _SpaStaticFiles(StaticFiles):
+    def file_response(self, full_path, stat_result, scope, status_code=200):
+        resp = super().file_response(full_path, stat_result, scope, status_code)
+        hashed = Path(full_path).parent == _STATIC_DIR / "assets"
+        resp.headers["Cache-Control"] = _IMMUTABLE if hashed else _REVALIDATE
+        return resp
+
+
 if (_STATIC_DIR / "index.html").exists():
-    app.mount("/static", StaticFiles(directory=_STATIC_DIR), name="static")
+    app.mount("/static", _SpaStaticFiles(directory=_STATIC_DIR), name="static")
 
     @app.get("/app", include_in_schema=False)
     @app.get("/app/{rest:path}", include_in_schema=False)
     def spa_index(rest: str = "") -> FileResponse:
-        return FileResponse(_STATIC_DIR / "index.html")
+        return FileResponse(_STATIC_DIR / "index.html", headers={"Cache-Control": _REVALIDATE})

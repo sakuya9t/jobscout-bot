@@ -176,10 +176,17 @@ same `migrate-db` command works against any local Postgres too (e.g.
 ```bash
 jobscout backfill-descriptions --company nvidia   # fetch missing Eightfold descriptions
 jobscout run-daily                                # scrape all companies + save new positions
+jobscout prune                                    # apply retention now
 ```
 Eightfold boards (e.g. NVIDIA) expose descriptions only on each job's detail page;
 crawls fetch them for new postings, and `backfill-descriptions` catches up postings
 stored before that (one detail fetch per job, in bounded-concurrency batches).
+
+Retention runs before each daily scrape (the in-process job and `run-daily`). It
+deletes LLM wire logs (`llm_logs`) and scoring-queue events older than
+`JOBSCOUT_LLM_LOG_RETENTION_DAYS` / `JOBSCOUT_SCORING_EVENT_RETENTION_DAYS` (30 days
+each), and keeps the newest `JOBSCOUT_JOB_LIST_SNAPSHOTS_PER_USER` saved job-list runs
+per user (50). Set any of them to 0 to keep those rows forever.
 
 ### MCP (agents: openclaw / hermes / …)
 ```bash

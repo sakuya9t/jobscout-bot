@@ -48,6 +48,7 @@ import tempfile
 import threading
 import time
 import tracemalloc
+from collections import Counter
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -63,7 +64,7 @@ for _k, _v in {
     os.environ[_k] = _v
 sys.path.insert(0, str(ROOT))
 
-from sqlalchemy import MetaData, create_engine, func, select, text  # noqa: E402
+from sqlalchemy import MetaData, create_engine, event, func, select, text  # noqa: E402
 from sqlalchemy.engine import make_url  # noqa: E402
 from sqlalchemy.orm import Session  # noqa: E402
 
@@ -631,11 +632,18 @@ def _drain(url: str, mod, lookahead: int, latencies=None, *, trace_memory: bool 
     score = FakeScore((latencies or {}).get("score"))
     runs = []
     peak = None
+    statements: Counter = Counter()
+
+    def count(_conn, _cursor, stmt, *_args):
+        statements[stmt.lstrip().split(None, 1)[0].upper()] += 1
+
     with session(url) as db:
+        u_list = users(db)
+        event.listen(db.get_bind(), "before_cursor_execute", count)
         if trace_memory:
             tracemalloc.start()
         started = time.perf_counter()
-        for u in users(db):
+        for u in u_list:
             res = mod.RunResult()
             mod._score_locked(db, u, res, client=score, filter_client=filt, deadline=None)
             db.commit()
@@ -645,9 +653,10 @@ def _drain(url: str, mod, lookahead: int, latencies=None, *, trace_memory: bool 
         if trace_memory:
             peak = round(tracemalloc.get_traced_memory()[1] / 1e6, 1)
             tracemalloc.stop()
+        event.remove(db.get_bind(), "before_cursor_execute", count)
         state = _snapshot_state(db)
     return {"filter_calls": filt.calls, "score_calls": score.calls, "runs": runs, "state": state,
-            "wall_s": wall, "peak_mb": peak}
+            "wall_s": wall, "peak_mb": peak, "statements": dict(sorted(statements.items()))}
 
 
 def _crawl_inputs(db) -> dict:
@@ -713,8 +722,12 @@ def equivalence(src: Path, old: dict, new: dict, pg: str | None) -> dict:
         db.commit()
         base = {u.id: old["matcher"].count_pending(db, u) for u in users(db)}
         mine = {u.id: new["matcher"].count_pending(db, u) for u in users(db)}
+        # Only meaningful for a baseline that strips descriptions in Python; one that
+        # already counts in SQL (29a3e86 on) depends on this normalization itself.
+        sql_baseline = hasattr(old["matcher"], "described_clause")
         check("count_pending: baseline unchanged by blank-description normalization",
-              "identical" if before == base else "DIFFERENT", normalized_rows=normalized)
+              "n/a: baseline counts in SQL" if sql_baseline
+              else "identical" if before == base else "DIFFERENT", normalized_rows=normalized)
         check("count_pending: baseline vs new, every user", "identical" if base == mine else "DIFFERENT",
               users=len(base), total_backlog=sum(base.values()),
               diffs={k: (base[k], mine[k]) for k in base if base[k] != mine[k]})
@@ -725,24 +738,12 @@ def equivalence(src: Path, old: dict, new: dict, pg: str | None) -> dict:
                                     new["reporter"].build_report(db, u, **kw))
                 tally.setdefault(r, []).append(f"user{u.id}:{name}")
         verdicts = []
+        first_seen = dict(db.execute(select(Position.id, Position.first_seen_at)).all())
         for u in users(db):
-            resume, interests, companies = new["matcher"]._active_inputs(db, u)
-            if not (resume and interests and companies):
-                continue
-            cids = [c.id for c in companies]
-            described = old["matcher"]._described(list(db.scalars(select(Position).where(
-                Position.company_id.in_(cids), Position.removed_at.is_(None)))))
-            already = {(m.position_id, m.interest_id) for m in db.scalars(select(MatchResult).where(
-                MatchResult.user_id == u.id, MatchResult.resume_id == resume.id
-            ).where(old["matcher"]._settled_clause()))}
-            for i in interests:
-                a = [(p.first_seen_at, p.id) for p in described if (p.id, i.id) not in already]
-                b = [(r.first_seen_at, r.id) for r in db.execute(
-                    select(Position.first_seen_at, Position.id)
-                    .where(Position.id.in_([x.id for x in new["matcher"]._pending_postings(db, u, resume, i, cids)]))
-                    .order_by(Position.first_seen_at.desc(), Position.id))]
-                b_order = [x.id for x in new["matcher"]._pending_postings(db, u, resume, i, cids)]
-                b = sorted(b, key=lambda t: b_order.index(t[1]))
+            a_all, b_all = _drain_setup(old["matcher"], db, u), _drain_setup(new["matcher"], db, u)
+            for a_rows, b_rows in zip(a_all, b_all):
+                a = [(first_seen[r.id], r.id) for r in a_rows]
+                b = [(first_seen[r.id], r.id) for r in b_rows]
                 verdicts.append("identical" if a == b else
                                 "tie-order" if sorted(a) == sorted(b) and [t[0] for t in a] == [t[0] for t in b]
                                 else "DIFFERENT")
@@ -847,6 +848,23 @@ def _busiest_user(db) -> User:
                + (db.scalar(select(func.count()).select_from(MatchResult).where(MatchResult.user_id == u.id)) or 0))
 
 
+def _drain_setup(m, db, u) -> list[list]:
+    """The drain's candidate postings per active interest, in drain order, through
+    whichever API ``m`` has: the matcher before 29a3e86 loaded every listed posting and
+    filtered in Python; later ones ask SQL for the pending ids."""
+    resume, interests, companies = m._active_inputs(db, u)
+    if not (resume and interests and companies):
+        return []
+    cids = [c.id for c in companies]
+    if hasattr(m, "_pending_postings"):
+        return [m._pending_postings(db, u, resume, i, cids) for i in interests]
+    described = m._described(list(db.scalars(select(Position).where(
+        Position.company_id.in_(cids), Position.removed_at.is_(None)))))
+    already = {(r.position_id, r.interest_id) for r in db.scalars(select(MatchResult).where(
+        MatchResult.user_id == u.id, MatchResult.resume_id == resume.id).where(m._settled_clause()))}
+    return [[p for p in described if (p.id, i.id) not in already] for i in interests]
+
+
 def perf(src: Path, old: dict, new: dict, pg: str | None, scale: int, repeat: int) -> dict:
     url = make_db(src, f"perf_x{scale}", pg, scale=scale)
     out: dict = {"backend": "postgres" if pg else "sqlite", "scale": scale, "cases": []}
@@ -858,18 +876,6 @@ def perf(src: Path, old: dict, new: dict, pg: str | None, scale: int, repeat: in
         out["match_results"] = db.scalar(select(func.count()).select_from(MatchResult))
         u = _busiest_user(db)
         everyone = users(db)
-
-        def old_drain_setup(m=old["matcher"]):
-            resume, interests, companies = m._active_inputs(db, u)
-            described = m._described(list(db.scalars(select(Position).where(
-                Position.company_id.in_([c.id for c in companies]), Position.removed_at.is_(None)))))
-            already = {(r.position_id, r.interest_id) for r in db.scalars(select(MatchResult).where(
-                MatchResult.user_id == u.id, MatchResult.resume_id == resume.id).where(m._settled_clause()))}
-            return [[p for p in described if (p.id, i.id) not in already] for i in interests]
-
-        def new_drain_setup(m=new["matcher"]):
-            resume, interests, companies = m._active_inputs(db, u)
-            return [m._pending_postings(db, u, resume, i, [c.id for c in companies]) for i in interests]
 
         cases = {
             "count_pending (busiest user)": lambda m, r: m["matcher"].count_pending(db, u),
@@ -890,7 +896,8 @@ def perf(src: Path, old: dict, new: dict, pg: str | None, scale: int, repeat: in
                 row[f"{label}_peak_mb"] = _peak(call, db.expunge_all)
             out["cases"].append(row)
         row = {"case": "drain setup (candidate load, busiest user)"}
-        for label, fn in (("baseline", old_drain_setup), ("new", new_drain_setup)):
+        for label, m in (("baseline", old["matcher"]), ("new", new["matcher"])):
+            fn = lambda m=m: _drain_setup(m, db, u)  # noqa: E731
             row[f"{label}_ms"] = _time(fn, max(1, repeat // 3), db.expunge_all)
             row[f"{label}_peak_mb"] = _peak(fn, db.expunge_all)
         out["cases"].append(row)
@@ -921,8 +928,11 @@ def drain_perf(src: Path, old: dict, new: dict, pg: str | None, latency_scale: f
     replayed from the snapshot's llm_logs (× ``latency_scale``)."""
     lat = real_latencies(src, latency_scale)
     out = {"latency_scale": latency_scale, "runs": {}}
-    for label, mod, la in (("baseline", old["matcher"], 0), ("new_la0", new["matcher"], 0),
-                           ("new_la2", new["matcher"], 2)):
+    variants = [("baseline", old["matcher"], 0), ("new_la0", new["matcher"], 0),
+                ("new_la2", new["matcher"], 2)]
+    if hasattr(old["matcher"], "_filtered_batches"):  # the baseline has look-ahead too
+        variants.insert(1, ("baseline_la2", old["matcher"], 2))
+    for label, mod, la in variants:
         u = make_db(src, f"drainperf_{label}", pg, perturb=True)
         with session(u) as db:
             app_db._null_blank_descriptions(db)
@@ -938,7 +948,7 @@ def drain_perf(src: Path, old: dict, new: dict, pg: str | None, latency_scale: f
         out["runs"][label] = {
             "wall_s": round(r["wall_s"], 2), "llm_latency_sum_s": round(llm_s, 2),
             "filter_calls": len(r["filter_calls"]), "score_calls": len(r["score_calls"]),
-            "peak_mb": peak,
+            "peak_mb": peak, "sql_statements": r["statements"],
         }
     b = out["runs"]["baseline"]["wall_s"]
     for k, v in out["runs"].items():

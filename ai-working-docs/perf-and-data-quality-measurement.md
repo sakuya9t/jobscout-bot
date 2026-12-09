@@ -81,7 +81,39 @@ The drain gain comes from overlapping filter calls (39% of all LLM time in the l
 - **Matches.** 1,747 scored, 11,265 filter rejects, 2,969 keyword exclusions, 80 terminal errors. 95% of scored rows are complete: 30 lack reasoning, 60 lack strengths, and none has a short breakdown.
 - **LLM self-consistency (noise floor).** Sending the same filter prompt twice gave the same verdict 95% of the time (912 pairs). The filter runs at temperature 0.4 with no seed. The same scoring prompt sent twice differed by 8.5 points on average, max 65 (85 pairs), even at temperature 0 with a seed. Any A/B test of a prompt-changing optimization has to detect effects larger than this noise.
 - **Scoring batch size.** Scoring calls average 2.8 postings. Across all logs, bigger batches looked worse (56% → 65% of results with empty strengths), but that is the June prompt version. From July on, 0–5% of results have empty strengths at every batch size, except July's 4–6 bucket at 12%. Only 12 calls ever had 7–10 postings, though, so the logs can't settle whether bigger batches hurt quality.
-- **Growth.** `llm_logs` holds 69 MB for 5,237 calls; `job_list_snapshots` holds 70 MB, 67 MB of it for one user. Neither table is ever pruned.
+- **Growth.** `llm_logs` holds 69 MB for 5,237 calls; `job_list_snapshots` holds 70 MB, 67 MB of it for one user (uncompressed text). Neither table was pruned; the second round below adds retention.
+
+## Second round (on top of `29a3e86`)
+
+| Change | Where |
+|---|---|
+| Retention, run before each daily scrape (in-process job and `run-daily`) and by `jobscout prune`. It deletes LLM logs and scoring events older than 30 days and keeps the newest 50 saved runs per user. Each limit is a setting; 0 turns that rule off | `services/retention.py`, `config`, `scheduler.daily_job`, `cli` |
+| Rows loaded ahead by the filter look-ahead and then expired by a commit are refreshed in one query per batch, instead of one SELECT per row | `matcher._filtered_batches` |
+| `/api/evaluation/status` checks the one user's queue row on the request's own session. It used to open a second session (a second Postgres connection under `NullPool`) and list every active user | `scoring_queue.is_active`, `routers/reports.py` |
+| Hashed bundles under `/static/assets/` are served `immutable` for a year. `index.html`, icons and the manifest are served `no-cache` (revalidated, 304 when unchanged). Before, nothing had a `Cache-Control` header, so a browser could cache `index.html` by heuristic and request bundles a newer build had deleted | `main._SpaStaticFiles` |
+| Polling pauses while the tab is hidden and runs one tick as soon as it is visible again | `frontend/src/composables/usePolling.ts` (bundle rebuilt) |
+
+Equivalence, rerun on the September snapshot against `29a3e86`: every check is identical on SQLite and Postgres. That covers all 354 prompts in order, every written row, the backlog counts, both endpoints, `build_report` and the crawl upsert. The June backup against `4a650c8` gives the same results as the first round.
+
+| Measurement (September snapshot, Postgres) | Before | After |
+|---|---|---|
+| SELECTs per drain with look-ahead (sequential loop: 3,309) | 5,116 | 3,490 |
+| drain wall time, latency replayed (sequential: 29.2 s) | 20.1 s | 19.8 s |
+| DB sessions per status poll | 2 | 1 |
+| first prune: 2,134,494 scoring events, 4,887 LLM logs, 107 saved runs | | 27.5 s, 2.7 MB peak |
+| a daily prune after that | | 0.45 s |
+
+On local Postgres the 1,626 fewer SELECTs barely move wall time; on the managed database each round trip costs more.
+
+**`scoring_events` was the largest table in the dev snapshot: 2.13 million rows, 389 MB.** 711,000 of its drain cycles did nothing (`did_run=False`), all between 2026-06-26 and 2026-07-13, 650,000 of them on 07-13. That loop has not recurred since. Retention removes these rows. A plain `VACUUM` only makes the space reusable; the table file stays at 118 MB. Running `VACUUM FULL scoring_events` once on production would return the space to the OS, but it locks the table while it runs.
+
+Measured, and left unchanged:
+
+- **The per-pair lookup before each match write**, 630 SELECTs on the June drain, about 0.6 s per drain against minutes of LLM time. Batching it would change how two concurrent drains settle the same pair: today the second one updates the row in place.
+- **HTML stripping of postings already stored**: 0.6 ms each, about 12 s of CPU across a day's crawl.
+- **One HTTP client per request in the scraper.** The crawl is a background job deliberately paced over 30 minutes, so TLS reuse saves no one any waiting.
+- **Lazy route chunks.** The bundle is 84 KB gzipped, and with immutable caching only the first visit after a deploy downloads it.
+- **`expire_on_commit=False` for the drain.** The remaining refreshes are about 200 SELECTs per drain. Turning expiry off would keep a drain on stale interest and resume values if the user edits them mid-drain.
 
 ## Not done: changes that alter LLM inputs
 

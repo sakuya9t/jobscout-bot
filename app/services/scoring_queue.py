@@ -321,3 +321,12 @@ def active_user_ids(db: Session) -> set[int]:
             select(ScoringJob.user_id).where(ScoringJob.state.in_(("pending", "running")))
         )
     )
+
+
+def is_active(db: Session, user_id: int) -> bool:
+    """Whether one user is in ``active_user_ids``, without listing everyone."""
+    return db.scalar(
+        select(ScoringJob.user_id).where(
+            ScoringJob.user_id == user_id, ScoringJob.state.in_(("pending", "running"))
+        ).limit(1)
+    ) is not None

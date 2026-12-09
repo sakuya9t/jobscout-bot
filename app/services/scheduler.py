@@ -18,7 +18,21 @@ log = logging.getLogger(__name__)
 _scheduler: BackgroundScheduler | None = None
 
 
+def prune_job() -> None:
+    """Trim the trace logs and old saved runs (see ``services/retention.py``). Its own
+    guard, so a retention failure never blocks the scrape or the scoring hand-off."""
+    from ..db import session_scope
+    from . import retention
+
+    try:
+        with session_scope() as db:
+            retention.prune(db)
+    except Exception:
+        log.exception("retention prune failed")
+
+
 def daily_job() -> None:
+    prune_job()
     log.info("daily scrape starting")
     try:
         summaries = matcher.scrape_for_all_users()

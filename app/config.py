@@ -80,6 +80,15 @@ class Settings(BaseSettings):
     # flaky drain is traceable without the per-batch stdout noise (see
     # services/scoring_log.py). Set JOBSCOUT_LOG_SCORING_EVENTS=0 to disable the table.
     log_scoring_events: bool = True
+    # Retention, applied once a day after the scrape (and by `jobscout prune`). The two
+    # trace tables above are debugging logs that otherwise grow without limit (about
+    # 13 KB per LLM call). 0 keeps rows forever.
+    llm_log_retention_days: int = 30
+    scoring_event_retention_days: int = 30
+    # Saved job-list runs kept per user, newest first. A drain saves one (~0.4 MB), so
+    # an active user piles up hundreds. Older runs drop out of the saved-runs list.
+    # 0 keeps every run.
+    job_list_snapshots_per_user: int = 50
 
     # Ollama / LLM
     # Provider base URL, API key, and the main/light model names are now per-user

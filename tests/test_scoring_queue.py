@@ -290,6 +290,9 @@ def test_active_users_reflects_queue_state():
         db.add(models.ScoringJob(user_id=c.id, state="done", finished_at=utcnow()))
         db.commit()
         ids = {a.id, b.id}
+        # The status endpoint's per-user check agrees with the full set.
+        assert [scoring_queue.is_active(db, u.id) for u in (a, b, c)] == [True, True, False]
+        assert scoring_queue.is_active(db, c.id + 1) is False  # no queue row at all
     assert evaluator.active_users() == ids  # pending + running, not done
 
 

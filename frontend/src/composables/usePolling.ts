@@ -12,15 +12,37 @@ import { onUnmounted } from "vue";
 //   poll.start();
 //
 // The callback returns the delay (ms) before the next run, or null/undefined to stop.
+//
+// While the tab is hidden, a due tick waits instead of running, and runs as soon as
+// the tab is visible again: a background tab doesn't poll the server through a long
+// scoring drain, and the user still sees fresh state the moment they come back.
 
 export function usePolling(tick: () => Promise<number | null | undefined>) {
   let timer: ReturnType<typeof setTimeout> | null = null;
   let running = false;
+  let dueWhileHidden = false;
 
   function clear(): void {
     if (timer !== null) {
       clearTimeout(timer);
       timer = null;
+    }
+    dueWhileHidden = false;
+  }
+
+  function due(): void {
+    timer = null;
+    if (document.hidden) {
+      dueWhileHidden = true;
+      return;
+    }
+    void loop();
+  }
+
+  function onVisibilityChange(): void {
+    if (!document.hidden && running && dueWhileHidden) {
+      dueWhileHidden = false;
+      void loop();
     }
   }
 
@@ -34,7 +56,7 @@ export function usePolling(tick: () => Promise<number | null | undefined>) {
     }
     if (!running) return;
     if (next && next > 0) {
-      timer = setTimeout(loop, next);
+      timer = setTimeout(due, next);
     } else {
       running = false;
     }
@@ -55,6 +77,10 @@ export function usePolling(tick: () => Promise<number | null | undefined>) {
     return running;
   }
 
-  onUnmounted(stop);
+  document.addEventListener("visibilitychange", onVisibilityChange);
+  onUnmounted(() => {
+    stop();
+    document.removeEventListener("visibilitychange", onVisibilityChange);
+  });
   return { start, stop, isRunning };
 }

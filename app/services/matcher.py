@@ -19,6 +19,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import delete, exists, func, select
+from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, defer
 
@@ -458,12 +459,17 @@ def _filtered_batches(
     try:
         while queue or nxt < len(id_batches):
             while nxt < len(id_batches) and len(queue) <= lookahead:
-                positions = load(id_batches[nxt])
+                ids = id_batches[nxt]
+                positions = load(ids)
                 nxt += 1
                 prompt = _build_filter_batch_prompt(interest, positions)
                 future = pool.submit(call_ahead, prompt) if pool is not None and positions else None
-                queue.append((positions, prompt, future))
-            positions, prompt, future = queue.popleft()
+                queue.append((ids, positions, prompt, future))
+            ids, positions, prompt, future = queue.popleft()
+            if any(sa_inspect(p).expired for p in positions):
+                # Loaded ahead, then expired by a commit of an earlier batch: refresh
+                # the rows in one query instead of one SELECT each on first use.
+                load(ids)
             if not positions:
                 yield positions, {}, None
                 continue
