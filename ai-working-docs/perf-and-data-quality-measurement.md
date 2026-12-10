@@ -115,13 +115,80 @@ Measured, and left unchanged:
 - **Lazy route chunks.** The bundle is 84 KB gzipped, and with immutable caching only the first visit after a deploy downloads it.
 - **`expire_on_commit=False` for the drain.** The remaining refreshes are about 200 SELECTs per drain. Turning expiry off would keep a drain on stale interest and resume values if the user edits them mid-drain.
 
-## Not done: changes that alter LLM inputs
+## Live A/B test: changes that alter LLM inputs (2026-12-09)
 
-The following would change what the model sees. They can only be judged by a live A/B test against the noise floor above, which costs API credits:
+These three ideas change what the model sees, so `measure.py` can't prove them. `scripts/ab_test.py` sent them to the real models instead, using user 1's own resume, interest ("Software Engineer", min score 50), models and API key. Postings were sampled from match rows settled since 2026-07-13, so they were scored under today's prompts. Each arm ran twice with identical prompts, which gives the repeat noise to judge it against. Calls were interleaved across arms, 3 at a time. In total: 154 calls, 98 to `deepseek-v4-pro` and 56 to `deepseek-v4.1-flash:1017`, plus one timeout retry and two requests the retired filter model rejected.
 
-- pooling filter survivors so scoring batches are full;
-- a title-only pre-screen;
-- running the filter at temperature 0 with a seed.
+### The filter model was retired
+
+`deepseek-v4-flash` was retired on Ollama Cloud on 2026-09-25 and now returns HTTP 410. The September snapshot shows the effect from that day:
+
+- no filter verdicts or scores after 09-24;
+- by 09-27, 80 postings carried permanent error markers (`Filtering failed: Ollama returned 410`), which are the 80 terminal errors in the quality findings above.
+
+The matcher treats a 410 like any other failed call. It writes an error marker per posting and retries up to 3 times, then gives up on the posting. Ollama Cloud now lists `deepseek-v4.1-flash:1017` as the successor, and the filter arms below ran on it.
+
+### Scoring: pooling filter survivors into fuller batches
+
+60 postings were sampled, 20 from each band of their earlier score (≥70, 50–69, <50). Each was scored in three arms:
+
+- **control:** batches sized like production since July, drawn from that distribution (sizes 1–10, mean 2.2, 43% single);
+- **pool5:** 5 per call;
+- **pool10:** 10 per call, today's `score_batch_size`.
+
+| | control | pool5 | pool10 |
+|---|---|---|---|
+| verdicts returned | 99.2% (1 posting omitted) | 95.8% (1 call failed, 5 postings) | 100% |
+| complete verdicts (reasoning, strengths, gaps, 5 sub-scores with rationales) | 100% | 100% | 100% |
+| reasoning length, mean chars | 368 | 313 | 288 |
+| mean score / SD | 55.3 / 17.0 | 56.7 / 17.3 | 54.5 / 17.9 |
+| score change when the same call is repeated | 7.8 | 6.6 | 6.6 |
+| score change vs control, beyond repeat noise (95% CI) | | +0.2 (−0.5 to +1.1) | +0.8 (−0.6 to +2.2) |
+| extra postings crossing 50, beyond repeat noise (95% CI) | | −0.9% (−2.8% to +0.2%) | +5.8% (−0.8% to +13.4%) |
+| extra postings crossing 70, beyond repeat noise (95% CI) | | −2.2% (−4.9% to 0%) | +0.8% (−4.2% to +6.8%) |
+| win-probability change: repeat / vs control | 7.2 / | 8.8 / 7.7 | 7.1 / 9.2 |
+| tokens per posting (prompt + output) | 1,256 + 2,051 | 691 + 1,626 (−30%) | 512 + 1,222 (−48%) |
+| model seconds per posting | 15.1 | 12.0 (−20%) | 9.8 (−35%) |
+| call time, median / max | 27 s / 85 s | 58 s / 102 s | 90 s / 188 s |
+
+- **Pooling to 5 has no measurable effect on scores or threshold decisions**, and every verdict stays complete. Reasoning gets 15% shorter, still the 2–4 sentences the prompt asks for. Output tokens drop more than prompt tokens. The model's reasoning output seems to cost roughly a fixed amount per call, so fewer calls save the most.
+- **Pooling to 10 leans worse, and doesn't fit the timeout.** The extra crossings at 50 and the win-probability drift are not significant at this sample size, but they point the same way. Reasoning is 22% shorter and slightly shorter again in positions 6–10 of a batch (274 vs 302 chars). 3 of its 12 calls took over 100 s, and one hit the 120 s `ollama_timeout` and was retried, taking 188 s in total.
+- **The failed pool5 call returned valid JSON wrapped in a markdown code fence**, which `chat_json` rejects. The same happened in 2 of 822 production scoring calls since July, both single-posting. The rate doesn't seem to depend on batch size, but its cost does, since each posting in the call gets an error marker and is retried later. Stripping fences before parsing would fix it without changing any prompt.
+
+### Filter: temperature 0 with a seed, and a title-only pre-screen
+
+120 postings were sampled:
+
+- 70 that went on to be scored: 30 at ≥70, 25 at 50–69, 15 below 50;
+- 50 that the old filter rejected.
+
+All filter arms ran on `deepseek-v4.1-flash:1017`. Pass rates count 2 runs per posting. "Over the real mix" weights each sample group by its true share of user 1's postings since July, of which 91% were rejected by the filter.
+
+| | filter_now (production: 0.4, no seed) | filter_det (0, seed 11) | title_only (30 per call) | title_only, then filter_now |
+|---|---|---|---|---|
+| passes scored ≥70 | 93.3% | 98.3% | 96.7% | 90.0% |
+| passes scored 50–69 | 84.0% | 92.0% | 90.0% | 82.0% |
+| passes scored <50 | 60.0% | 66.7% | 66.7% | 56.7% |
+| passes old-filter rejects | 5.0% | 5.0% | 6.0% | 5.0% |
+| pass rate over the real mix | 11.6% | 12.2% | 13.0% | 11.3% |
+| same verdict when repeated | 94.2% | 95.0% | 94.2% | |
+| agreement with filter_now | (repeat: 94.2%) | 94.6% | 93.8% | |
+| tokens per posting | 409 | 419 | 164 | 217 |
+| model seconds per posting | 0.99 | 1.04 | 0.58 | 0.71 |
+
+- **Temperature 0 with a seed does not make the filter deterministic**: 95.0% of repeats agree, against 94.2% today. Its higher pass rates on good postings come to 1 missed ≥70 verdict out of 60, against 4. That's within noise, so this change is harmless but buys nothing.
+- **The title-only pre-screen is nearly as selective as the full filter**, rejecting 94% of what the old filter rejected. In front of today's filter it halves filter tokens and cuts model time per posting by 28%. It missed 6 of 60 verdicts on ≥70 postings, against 4 for the filter alone, so it may cost recall; a larger sample would be needed to settle that. The filter is also only about a third of model time per catalog posting (scoring is the rest), so the overall saving is about 10%.
+
+### What the numbers support
+
+1. Pool filter survivors into scoring batches of 5. The measurable quality change is shorter reasoning only, and model time per scored posting drops 20%: about 13% of total model time per catalog posting.
+2. Don't pool to 10 while `ollama_timeout` is 120 s.
+3. Leave the filter's temperature and the title-only pre-screen as they are.
+4. Two robustness fixes that change no prompt:
+   - strip markdown fences in `chat_json`;
+   - treat a 404/410 "model retired" reply like an exhausted budget: stop the drain without error markers and tell the user to pick another model.
+
+The JSONL of raw verdicts stays outside the repository, because it holds model output about the user's resume.
 
 ## Re-running
 
@@ -135,3 +202,11 @@ python scripts/measure.py all --db <sqlite-snapshot-or-db-url> \
 `--pg` must point at a disposable server: databases named `jobscout_measure_*` are
 dropped and recreated there. `--baseline` defaults to `HEAD`, which only compares
 uncommitted changes.
+
+The live A/B test (spends the user's LLM quota; `--dry-run` shows the plan first, and a
+rerun skips calls already recorded):
+
+```bash
+python scripts/ab_test.py --db <db-url-of-a-copy> --user <id> --env-file <.env with the secret key> \
+    --out ab.json [--light-model <filter model>] [--only score|filter] [--dry-run]
+```
