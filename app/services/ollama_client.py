@@ -8,6 +8,7 @@ JSON instead of prose."""
 from __future__ import annotations
 
 import json
+import re
 import time
 import uuid
 from typing import Any
@@ -27,7 +28,16 @@ class OllamaError(RuntimeError):
     pass
 
 
-class OllamaBudgetError(OllamaError):
+class OllamaStopError(OllamaError):
+    """The provider will refuse every further call until the user changes something:
+    tops up the account, or picks another model. A scoring drain stops at the first one
+    and writes no error-markers, so the postings it didn't reach re-score by themselves
+    once the cause is fixed instead of being retried into permanent failures."""
+
+    pass
+
+
+class OllamaBudgetError(OllamaStopError):
     """Ollama rejected the call because the account's budget / quota / credit is
     exhausted (HTTP 402, or a 403/429 whose body names a usage cap rather than a
     short-lived rate limit).
@@ -37,6 +47,15 @@ class OllamaBudgetError(OllamaError):
     error-markers — an exhausted budget is recoverable, so those postings must
     re-score automatically once quota returns, not be skipped until the markers are
     manually cleared."""
+
+    pass
+
+
+class OllamaModelUnavailableError(OllamaStopError):
+    """The provider says the requested model doesn't exist (any more): HTTP 410 Gone,
+    which Ollama Cloud returns for a retired model, or a 404 whose body names the model
+    (a misspelled or never-pulled one). Every call to that model fails the same way, so
+    the fix is to choose another model in the LLM provider settings."""
 
     pass
 
@@ -60,6 +79,29 @@ def _looks_like_budget(status_code: int, body: str | None) -> bool:
         low = (body or "").lower()
         return any(hint in low for hint in _BUDGET_HINTS)
     return False
+
+
+def _looks_like_missing_model(status_code: int, body: str | None) -> bool:
+    """410 means the model was retired; a 404 counts only when its body names a model,
+    so a wrong base URL (a 404 page) stays an ordinary error."""
+    return status_code == 410 or (status_code == 404 and "model" in (body or "").lower())
+
+
+# A reply that is valid JSON wrapped, as a whole, in one markdown code fence.
+_FENCED = re.compile(r"\A\s*```[\w-]*[ \t]*\r?\n(.*?)\r?\n?[ \t]*```\s*\Z", re.S)
+
+
+def _loads_json(content: str) -> Any:
+    """Parse ``content`` as JSON, also accepting JSON wrapped in a markdown code fence
+    (a few models add one even under a ``format`` schema). Only consulted after a plain
+    parse fails, so every reply that parsed before parses to the same value now."""
+    try:
+        return json.loads(content)
+    except json.JSONDecodeError:
+        fenced = _FENCED.match(content or "")
+        if fenced is None:
+            raise
+        return json.loads(fenced.group(1))
 
 
 def _clip(text: str) -> str:
@@ -185,6 +227,11 @@ class OllamaClient:
                 raise OllamaBudgetError(
                     f"Ollama budget/quota exhausted (HTTP {status}): {exc.response.text[:300]}"
                 ) from exc
+            if _looks_like_missing_model(status, exc.response.text):
+                raise OllamaModelUnavailableError(
+                    f"model “{body.get('model')}” is not available from {self.base_url} "
+                    f"(HTTP {status}): {exc.response.text[:300]}"
+                ) from exc
             raise OllamaError(detail) from exc
         except httpx.HTTPError as exc:
             _record_exchange(xid, started, url, body, status="error", error=f"transport error: {exc}")
@@ -226,7 +273,7 @@ class OllamaClient:
         })
         content = payload.get("message", {}).get("content", "")
         try:
-            return json.loads(content)
+            return _loads_json(content)
         except json.JSONDecodeError as exc:
             raise OllamaError(f"Model did not return valid JSON: {content[:300]}") from exc
 

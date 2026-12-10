@@ -208,6 +208,21 @@ def test_finalize_rearms_when_drain_did_not_run():
         assert _job(db, uid).state == "pending"
 
 
+def test_finalize_settles_done_when_the_model_is_unavailable():
+    """Like an exhausted budget: don't re-arm against a model that will keep failing;
+    the next reconcile re-enqueues the user (by then they may have switched models)."""
+    with session_scope() as db:
+        uid = _seed_user(db)
+        db.add(models.ScoringJob(user_id=uid, state="running", claimed_at=utcnow()))
+        db.commit()
+        user = db.get(models.User, uid)
+        assert matcher.count_pending(db, user) > 0
+        res = matcher.RunResult()
+        res.model_unavailable = True
+        scoring_queue.finalize(db, user, res)
+        assert _job(db, uid).state == "done"
+
+
 # ── drain_queue (end-to-end) ──────────────────────────────────────────────────
 def test_drain_queue_scores_backlog_and_marks_done(monkeypatch):
     monkeypatch.setattr(

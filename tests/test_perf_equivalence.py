@@ -1,5 +1,5 @@
-"""Guards for the SQL-side backlog/report paths and the drain's filter look-ahead:
-each must give exactly what the straightforward in-Python version gives.
+"""Guards for the SQL-side backlog/report paths, the drain's filter look-ahead and its
+pooled scoring batches: each must give exactly what the straightforward version gives.
 (scripts/measure.py runs the same comparisons against a real database snapshot.)"""
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from app import models
 from app.config import settings
 from app.db import _backfill_snapshot_counts, _null_blank_descriptions, session_scope
 from app.services import matcher, reporter
-from app.services.ollama_client import OllamaBudgetError, OllamaError
+from app.services.ollama_client import OllamaBudgetError, OllamaError, OllamaModelUnavailableError
 from app.timeutil import utcnow
 
 
@@ -114,6 +114,36 @@ class RecordingScore:
         ]}
 
 
+class KeyedScore(RecordingScore):
+    """Each verdict depends only on its own posting's title, so any grouping of the same
+    postings into calls must leave the same rows. ``fail_on`` raises ``exc`` on that call."""
+
+    def __init__(self, fail_on: int | None = None, exc=OllamaError):
+        super().__init__()
+        self.fail_on, self.exc = fail_on, exc
+
+    def chat_json(self, system, user, schema, temperature=0.2, seed=None):
+        self.prompts.append(user)
+        if self.fail_on is not None and len(self.prompts) == self.fail_on:
+            raise self.exc("boom")
+        return {"results": [
+            {"id": int(n), "matches_requirements": True, "match_score": sum(map(ord, title)) % 101,
+             "win_probability": len(title), "reasoning": f"about {title}", "strengths": [title],
+             "gaps": ["g"]}
+            for n, title in re.findall(r"^### Posting (\d+)\nTitle: (.*)$", user, re.M)
+        ]}
+
+
+def _calls(prompts: list[str]) -> list[tuple[str, list[str]]]:
+    """Each scoring prompt as (its text before the first posting, [posting blocks
+    without their numbers])."""
+    out = []
+    for p in prompts:
+        frame, *blocks = re.split(r"^### Posting \d+\n", p, flags=re.M)
+        out.append((frame, blocks))
+    return out
+
+
 def _rows(db) -> list[tuple]:
     return sorted(
         (m.position_id, m.interest_id, m.resume_id, m.passed_filter, m.match_score, m.model, m.attempts)
@@ -121,11 +151,11 @@ def _rows(db) -> list[tuple]:
     )
 
 
-def _drain(monkeypatch, lookahead: int, **filter_kw):
+def _drain(monkeypatch, lookahead: int, *, score_batch_size: int = 2, score=None, **filter_kw):
     monkeypatch.setattr(settings, "score_filter_batch_size", 3)
-    monkeypatch.setattr(settings, "score_batch_size", 2)
+    monkeypatch.setattr(settings, "score_batch_size", score_batch_size)
     monkeypatch.setattr(settings, "score_filter_lookahead", lookahead)
-    filt, score = RecordingFilter(**filter_kw), RecordingScore()
+    filt, score = RecordingFilter(**filter_kw), score or RecordingScore()
     with session_scope() as db:
         uid = _seed(db)
     with session_scope() as db:
@@ -209,6 +239,38 @@ def test_drain_lookahead_budget_error_keeps_the_same_committed_rows(monkeypatch)
     assert res.budget_exhausted
 
 
+def test_drain_lookahead_model_unavailable_stops_without_markers(monkeypatch):
+    _, _, res, rows = _same_run(monkeypatch, fail_on=3, exc=OllamaModelUnavailableError)
+    assert res.model_unavailable and not res.budget_exhausted
+    assert any("Choose another model" in e for e in res.errors)
+    _assert_no_new_markers(rows)
+
+
+def test_model_unavailable_raises_the_llm_banner_for_any_provider_url(monkeypatch):
+    """The jobs page's "LLM request failed" banner must fire even when the base URL
+    doesn't happen to contain "ollama" (a local server)."""
+    import app.services.ollama_client as oc
+    import httpx
+
+    monkeypatch.setattr(oc.httpx, "post", lambda url, **k: httpx.Response(
+        410, text="gone", request=httpx.Request("POST", url)))
+    gone = oc.OllamaClient(base_url="http://localhost:11434", model="old-flash")
+    with session_scope() as db:
+        uid = _seed(db)
+    with session_scope() as db:
+        res = matcher.score_to_completion(db, db.get(models.User, uid), client=RecordingScore(),
+                                          filter_client=gone)
+    assert res.model_unavailable and reporter.llm_failed(res.errors)
+    assert any("old-flash" in e and "localhost" in e for e in res.errors)
+
+
+def _assert_no_new_markers(rows) -> None:
+    """Only the seeded markers may remain: p5's retryable one (unless it was re-scored)
+    and p6's terminal one, each with its seeded attempt count."""
+    attempts = sorted(r[6] for r in rows if r[5] == matcher.ERROR_MODEL)
+    assert attempts in ([1, settings.score_max_attempts], [settings.score_max_attempts])
+
+
 def test_drain_lookahead_filter_error_marks_only_that_batch(monkeypatch):
     _, _, res, rows = _same_run(monkeypatch, fail_on=2)
     assert any("Filtering failed" in e for e in res.errors)
@@ -227,6 +289,69 @@ def test_drain_lookahead_stops_at_deadline(monkeypatch):
                                           filter_client=RecordingFilter(), deadline=1.0)
         assert res.time_exhausted
         assert matcher.count_pending(db, db.get(models.User, uid)) > 0  # rest left for next run
+
+
+# ── pooled scoring batches ────────────────────────────────────────────────────
+def test_pooled_scoring_only_regroups_the_same_postings(monkeypatch):
+    """Batch size 1 scores every survivor alone, as the drain did before pooling. Larger
+    batches must send the same filter calls, score the same postings exactly once in
+    full calls (only an interest's last call may be short) and write the same rows."""
+    runs = {}
+    for size in (1, 2, 5):
+        _reset_db()
+        runs[size] = _drain(monkeypatch, 2, score_batch_size=size, score=KeyedScore())
+    ref_filters, ref_scores, ref_res, ref_rows = runs[1]
+    ref_calls = _calls(ref_scores)
+    assert all(len(blocks) == 1 for _, blocks in ref_calls)
+    assert len({frame for frame, _ in ref_calls}) == 2  # both interests reach scoring
+    for size in (2, 5):
+        filters, scores, res, rows = runs[size]
+        calls = _calls(scores)
+        assert filters == ref_filters
+        assert rows == ref_rows
+        assert (res.scored, res.filtered, res.errors) == (ref_res.scored, ref_res.filtered, ref_res.errors)
+        assert sorted((f, b) for f, bl in calls for b in bl) == sorted((f, b) for f, bl in ref_calls for b in bl)
+        for frame in {f for f, _ in calls}:
+            sizes = [len(bl) for f, bl in calls if f == frame]
+            assert all(n == size for n in sizes[:-1]) and 1 <= sizes[-1] <= size
+        assert len(scores) < len(ref_scores)
+
+
+def test_pooled_survivors_are_scored_before_a_deadline_stop(monkeypatch):
+    """At the deadline, survivors still waiting for a full batch are scored, so every
+    posting the filter judged gets its row and no filter verdict is thrown away."""
+    monkeypatch.setattr(settings, "score_filter_batch_size", 3)
+    monkeypatch.setattr(settings, "score_batch_size", 5)
+    monkeypatch.setattr(settings, "score_filter_lookahead", 0)
+    checks = iter(range(1000))
+    # Checked at the interest's start, then before each filter batch: stop before the 3rd.
+    monkeypatch.setattr(matcher, "_past_deadline", lambda d: d is not None and next(checks) >= 3)
+    filt, score = RecordingFilter(), KeyedScore()
+    with session_scope() as db:
+        uid = _seed(db)
+    with session_scope() as db:
+        res = matcher.score_to_completion(db, db.get(models.User, uid), client=score,
+                                          filter_client=filt, deadline=1.0)
+    assert res.time_exhausted and len(filt.prompts) == 2
+    sizes = [len(bl) for _, bl in _calls(score.prompts)]
+    assert sizes and all(0 < n < 5 for n in sizes)  # only the flush ran: the pool never filled
+    assert res.scored + res.filtered == 6  # both filter batches fully settled
+
+
+def test_stop_error_while_survivors_wait_writes_no_markers(monkeypatch):
+    """A stop error in a scoring call leaves the pooled survivors (and the call's own
+    postings) without rows, so they return to the backlog instead of becoming markers."""
+    for exc, flag in ((OllamaBudgetError, "budget_exhausted"),
+                      (OllamaModelUnavailableError, "model_unavailable")):
+        _reset_db()
+        _, scores, res, rows = _drain(monkeypatch, 2, score_batch_size=2,
+                                      score=KeyedScore(fail_on=2, exc=exc))
+        assert len(scores) == 2
+        assert getattr(res, flag) and res.budget_exhausted + res.model_unavailable == 1
+        _assert_no_new_markers(rows)
+        with session_scope() as db:
+            user = db.scalar(select(models.User).where(models.User.email == "perf@x.com"))
+            assert matcher.count_pending(db, user) > 0
 
 
 # ── reports ───────────────────────────────────────────────────────────────────

@@ -190,6 +190,49 @@ All filter arms ran on `deepseek-v4.1-flash:1017`. Pass rates count 2 runs per p
 
 The JSONL of raw verdicts stays outside the repository, because it holds model output about the user's resume.
 
+## Third round: pooled scoring batches and two robustness fixes
+
+### Pooled scoring batches of 5
+
+The drain now pools filter survivors across filter batches and scores them 5 per call (`score_batch_size`, default lowered from 10 to 5). Only an interest's last call, or the one made at a run deadline, holds fewer.
+- **What the model sees:** the same prompt layout as the A/B's pool5 arm. Each posting's block doesn't depend on how many share the call.
+- **Deadline:** survivors still waiting for a full batch are scored before the drain stops, so a filter verdict that was paid for is never thrown away or re-asked. The drain overshoots its deadline by at most one scoring call; the run budget leaves 10 minutes under the job timeout.
+- **Stop errors:** after an exhausted quota or a missing model, waiting survivors get no row and simply return to the backlog.
+- **Generic scoring failures:** a failed call still writes a retryable marker for each of its postings, now up to 5 instead of about 2.
+- **SQL:** a pooled survivor was expired by the commit after its filter batch. It's refreshed together with the rest of its call in one query; the first version read `p.id` to build that query, which loaded each row on its own (+100 SELECTs per drain), and was fixed before measuring.
+
+Equivalence on the June snapshot, against `8d6f067` (the code before this round):
+
+| Check | Result |
+|---|---|
+| Drain with 1 posting per scoring call, look-ahead 0 and 2: filter calls, scoring calls, run summaries, every row | identical, including simulated call outages |
+| Drain at batch size 5: filter calls | identical (58) |
+| Drain at batch size 5: scoring calls | regrouped: the same postings, each sent once, every call full except the last per user × interest; 65 calls → 46 |
+| Drain at batch size 5: run summaries and every `match_results` and `positions` row | identical |
+| Backlog counts, reports, crawl upserts | identical |
+
+At batch size 5 the fake model's whole-call outages are switched off, because which postings share a failing call depends on the grouping. Error texts are left out of that summary comparison, because they name how many postings a call dropped.
+
+Drain SQL per run: SELECTs went from 909 to 962. The extra 53 are one bulk refresh per pooled call (40), one more commit per user × interest (3), and the fake outages landing on different postings (about 10). Replayed latencies don't grow with the postings in a call, so the drain benchmark's wall time says nothing about pooling. The A/B measured it instead: −30% tokens and −20% model time per scored posting.
+
+`tests/test_perf_equivalence.py` covers the regrouping, the deadline flush and stop errors while survivors wait.
+
+### Markdown-fenced JSON
+
+`chat_json` now accepts a reply that is valid JSON wrapped, as a whole, in one code fence. The fallback runs only after a plain parse fails, so every reply that parsed before gives the same value. Prose around the fence, two fenced blocks, or invalid JSON inside still fail as before.
+
+### Retired or missing model
+
+An HTTP 410, or a 404 whose body names a model, now raises `OllamaModelUnavailableError`. It shares a new `OllamaStopError` base with `OllamaBudgetError`, and every place that stopped cleanly on an exhausted budget now does the same for it:
+- the drain stops without error markers;
+- the run reports the model name and says to choose another model on the LLM provider page;
+- the jobs page's "LLM request failed" banner shows for it with any provider URL (it used to rely on "ollama" appearing in the message);
+- the queue settles the user as done until the next reconcile;
+- an interactive re-score keeps the previous score;
+- the LLM provider page's connection test says the model may be retired or misspelled.
+
+A 404 without "model" in its body, such as a wrong base URL, stays an ordinary error.
+
 ## Re-running
 
 ```bash

@@ -287,7 +287,8 @@ def _drain_claimed_user(
                 detail=(
                     f"did_run={res.did_run} scored={res.scored} filtered={res.filtered} "
                     f"time_exhausted={res.time_exhausted} "
-                    f"budget_exhausted={res.budget_exhausted} errors={len(res.errors)}"
+                    f"budget_exhausted={res.budget_exhausted} "
+                    f"model_unavailable={res.model_unavailable} errors={len(res.errors)}"
                 ),
             )
             scoring_queue.finalize(db, user, res)

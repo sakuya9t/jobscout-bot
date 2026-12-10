@@ -15,7 +15,12 @@ from ..llm_providers import PROVIDERS, PROVIDERS_BY_KEY
 from ..models import LlmConfig, User
 from ..schemas import LlmConfigIn, LlmConfigOut, LlmModelTest, LlmProviderOut, LlmTestResult
 from ..services import llm
-from ..services.ollama_client import OllamaBudgetError, OllamaClient, OllamaError
+from ..services.ollama_client import (
+    OllamaBudgetError,
+    OllamaClient,
+    OllamaError,
+    OllamaModelUnavailableError,
+)
 
 router = APIRouter(prefix="/api/llm-config", tags=["llm-config"])
 
@@ -75,6 +80,10 @@ def _probe_model(provider, api_key: str, role: str, model: str) -> LlmModelTest:
     except OllamaBudgetError as exc:
         return LlmModelTest(role=role, model=model, ok=False,
                             detail=f"quota/budget exhausted ({exc})")
+    except OllamaModelUnavailableError as exc:
+        return LlmModelTest(role=role, model=model, ok=False,
+                            detail=f"this provider doesn't offer the model; it may be retired "
+                                   f"or misspelled ({exc})")
     except OllamaError as exc:
         return LlmModelTest(role=role, model=model, ok=False, detail=str(exc))
     if reply and reply.strip():

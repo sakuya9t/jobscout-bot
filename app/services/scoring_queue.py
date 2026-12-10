@@ -215,8 +215,9 @@ def finalize(db: Session, user: User, res) -> None:
     """Settle a user's job after a drain, based on the RunResult ``res``:
     - the drain didn't run (another in-process drain holds the score lock): leave
       ``pending`` so it's retried;
-    - budget/quota exhausted: mark ``done`` now — the next cron's reconcile re-enqueues
-      it once quota is back (never hot-loop a dead quota inside one run);
+    - budget/quota exhausted, or a configured model is no longer served: mark ``done``
+      now — the next cron's reconcile re-enqueues it (never hot-loop a dead quota or a
+      retired model inside one run);
     - otherwise re-arm ``pending`` if work appeared mid-drain, else ``done``.
 
     Every path is a *clean* end of the worker's lifecycle (completion, progress, or a
@@ -232,10 +233,14 @@ def finalize(db: Session, user: User, res) -> None:
         )
         _set_state(db, user.id, "pending", reset_attempts=True)
         return
-    if getattr(res, "budget_exhausted", False):
+    if getattr(res, "budget_exhausted", False) or getattr(res, "model_unavailable", False):
         scoring_log.record(
             "finalize", user_id=user.id, state_to="done",
-            detail="budget_exhausted (re-enqueued when quota returns)",
+            detail=(
+                "model_unavailable (re-enqueued by the next reconcile)"
+                if getattr(res, "model_unavailable", False)
+                else "budget_exhausted (re-enqueued when quota returns)"
+            ),
         )
         _set_state(db, user.id, "done", finished=True, reset_attempts=True)
         return

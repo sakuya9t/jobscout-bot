@@ -77,6 +77,7 @@ from app.services import matcher, reporter, scraper  # noqa: E402
 from app.services.ollama_client import OllamaError  # noqa: E402
 
 NEW = {"matcher": matcher, "reporter": reporter, "reports": reports}
+_SCORE_BATCH = settings.score_batch_size  # as configured, before any run changes it
 _MODULES = {"matcher": "app/services/matcher.py", "reporter": "app/services/reporter.py",
             "reports": "app/routers/reports.py"}
 
@@ -277,13 +278,19 @@ class FakeFilter(_Fake):
 
 class FakeScore(_Fake):
     """Verdict fields are hashes of the posting's title + id; ~1 posting in 17 is
-    omitted from the batch (→ error marker) and ~1 call in 29 fails outright."""
+    omitted from the batch (→ error marker) and, with ``call_outages``, ~1 call in 29
+    fails outright. Which postings share a failing call depends on how they're grouped,
+    so comparisons across different groupings turn call outages off."""
     model = "fake-score"
     ASPECTS = ("Vertical", "Skills", "Seniority", "Location", "Preferences")
 
+    def __init__(self, latencies: list[float] | None = None, *, call_outages: bool = True):
+        super().__init__(latencies)
+        self.call_outages = call_outages
+
     def chat_json(self, system, user, schema, temperature=0.2, seed=None):
         self._record("score", system, user, temperature, seed)
-        if _h(user) % 29 == 0:
+        if self.call_outages and _h(user) % 29 == 0:
             raise OllamaError("simulated scoring outage")
         results = []
         for n, title, ext in re.findall(
@@ -602,6 +609,38 @@ def _compare_prompts(a: list[tuple], b: list[tuple]) -> str:
     return "tie-order" if same_frames and same_postings else "DIFFERENT"
 
 
+def _runs_of_frame(calls: list[tuple]) -> list[list[int]]:
+    """Posting counts of consecutive scoring calls that share framing (one user ×
+    interest), one list per run."""
+    runs: list[tuple[str, list[int]]] = []
+    for c in calls:
+        frame, blocks = _split_prompt(c[2])
+        if runs and runs[-1][0] == frame:
+            runs[-1][1].append(len(blocks))
+        else:
+            runs.append((frame, [len(blocks)]))
+    return [sizes for _, sizes in runs]
+
+
+def _compare_regrouped(a: list[tuple], b: list[tuple], size: int) -> str:
+    """identical | regrouped (every posting is sent exactly as often, under the same
+    framing and sampling options, and ``b`` fills each call to ``size`` except the last
+    one of each user × interest) | DIFFERENT."""
+    if a == b:
+        return "identical"
+
+    def items(calls):
+        out = []
+        for c in calls:
+            frame, blocks = _split_prompt(c[2])
+            out.extend((c[:2] + c[3:], frame, blk) for blk in blocks)
+        return sorted(out, key=repr)
+
+    full = all(all(n == size for n in sizes[:-1]) and 0 < sizes[-1] <= size
+               for sizes in _runs_of_frame(b))
+    return "regrouped" if full and items(a) == items(b) else "DIFFERENT"
+
+
 def _snapshot_state(db) -> dict:
     m = db.execute(select(
         MatchResult.user_id, MatchResult.position_id, MatchResult.resume_id, MatchResult.interest_id,
@@ -623,13 +662,16 @@ def _diff_state(a: dict, b: dict) -> dict:
     return out
 
 
-def _drain(url: str, mod, lookahead: int, latencies=None, *, trace_memory: bool = False) -> dict:
+def _drain(url: str, mod, lookahead: int, latencies=None, *, trace_memory: bool = False,
+           score_batch_size: int | None = None, call_outages: bool = True) -> dict:
     """Run ``mod``'s drain for every user against fake LLMs; return the prompts sent,
     the run results and the final DB state (and, with ``trace_memory``, the drain's
-    peak Python memory — the state snapshot afterwards is not counted)."""
+    peak Python memory — the state snapshot afterwards is not counted).
+    ``score_batch_size`` defaults to the configured one."""
     settings.score_filter_lookahead = lookahead
+    settings.score_batch_size = score_batch_size or _SCORE_BATCH
     filt = FakeFilter((latencies or {}).get("filter"))
-    score = FakeScore((latencies or {}).get("score"))
+    score = FakeScore((latencies or {}).get("score"), call_outages=call_outages)
     runs = []
     peak = None
     statements: Counter = Counter()
@@ -772,35 +814,62 @@ def equivalence(src: Path, old: dict, new: dict, pg: str | None) -> dict:
               different=tally.get("DIFFERENT", [])[:10], tie_order=tally.get("tie-order", [])[:10])
 
     # 2) The scoring drain: every LLM request and every persisted row.
-    runs = {}
-    for label, mod, la in (("baseline", old["matcher"], 0), ("new_la0", new["matcher"], 0),
-                           ("new_la2", new["matcher"], 2)):
+    #    a) One posting per scoring call: nothing for the scoring pool to regroup, so
+    #       the new code must send byte-identical requests and write identical rows,
+    #       call outages included.
+    #    b) The configured batch size. The new code pools filter survivors into full
+    #       scoring calls, so those calls are regrouped by design; with whole-call
+    #       outages off, the filter calls and every row must still match exactly, and
+    #       the scoring calls must carry the same postings, each sent once.
+    def drained(label, mod, la, size, outages):
         u = make_db(src, f"eq_drain_{label}", pg, perturb=True)
         with session(u) as db:
             app_db._null_blank_descriptions(db)
             db.commit()
-        runs[label] = _drain(u, mod, la)
-    b = runs["baseline"]
-    for label in ("new_la0", "new_la2"):
-        n = runs[label]
+        return _drain(u, mod, la, score_batch_size=size, call_outages=outages)
+
+    same = lambda d: all(not v["only_baseline"] and not v["only_new"] for v in d.values())  # noqa: E731
+    b = drained("baseline_b1", old["matcher"], 0, 1, True)
+    for la in (0, 2):
+        n = drained(f"new_b1_la{la}", new["matcher"], la, 1, True)
+        label = f"new_la{la}, 1 posting per scoring call"
         check(f"drain prompts: baseline vs {label} (filter calls, in order)",
               _compare_prompts(b["filter_calls"], n["filter_calls"]),
-              calls=[len(b["filter_calls"]), len(n["filter_calls"])],
-              calls_differing=sum(1 for x, y in zip(b["filter_calls"], n["filter_calls"]) if x != y))
+              calls=[len(b["filter_calls"]), len(n["filter_calls"])])
         check(f"drain prompts: baseline vs {label} (scoring calls, in order)",
               _compare_prompts(b["score_calls"], n["score_calls"]),
-              calls=[len(b["score_calls"]), len(n["score_calls"])],
-              calls_differing=sum(1 for x, y in zip(b["score_calls"], n["score_calls"]) if x != y))
+              calls=[len(b["score_calls"]), len(n["score_calls"])])
         check(f"drain results: baseline vs {label} (run summaries)",
               "identical" if b["runs"] == n["runs"] else "DIFFERENT")
         diff = _diff_state(b["state"], n["state"])
         check(f"drain DB state: baseline vs {label} (match_results + positions)",
-              "identical" if all(not d["only_baseline"] and not d["only_new"] for d in diff.values()) else "DIFFERENT",
-              detail=diff)
-    out["drain_volume"] = {
-        "filter_calls": len(b["filter_calls"]), "score_calls": len(b["score_calls"]),
-        "scored": sum(r[1] for r in b["runs"]), "filtered": sum(r[2] for r in b["runs"]),
-    }
+              "identical" if same(diff) else "DIFFERENT", detail=diff)
+
+    size = _SCORE_BATCH
+    b = drained(f"baseline_b{size}", old["matcher"], 0, size, False)
+    volume = {"baseline": {"filter_calls": len(b["filter_calls"]), "score_calls": len(b["score_calls"]),
+                           "scored": sum(r[1] for r in b["runs"]), "filtered": sum(r[2] for r in b["runs"])}}
+    for la in (0, 2):
+        n = drained(f"new_b{size}_la{la}", new["matcher"], la, size, False)
+        label = f"new_la{la}, score_batch_size {size}"
+        check(f"drain prompts: baseline vs {label} (filter calls, in order)",
+              _compare_prompts(b["filter_calls"], n["filter_calls"]),
+              calls=[len(b["filter_calls"]), len(n["filter_calls"])])
+        check(f"drain prompts: baseline vs {label} (scoring calls: same postings, pooled)",
+              _compare_regrouped(b["score_calls"], n["score_calls"], size),
+              calls=[len(b["score_calls"]), len(n["score_calls"])],
+              postings_per_call=[round(sum(map(sum, _runs_of_frame(r["score_calls"])))
+                                       / max(1, len(r["score_calls"])), 2) for r in (b, n)])
+        # The error texts name how many postings a call dropped, which depends on the
+        # grouping; compare everything else.
+        strip = lambda runs: [r[:5] + r[6:] for r in runs]  # noqa: E731
+        check(f"drain results: baseline vs {label} (run summaries, error texts aside)",
+              "identical" if strip(b["runs"]) == strip(n["runs"]) else "DIFFERENT")
+        diff = _diff_state(b["state"], n["state"])
+        check(f"drain DB state: baseline vs {label} (match_results + positions)",
+              "identical" if same(diff) else "DIFFERENT", detail=diff)
+        volume[f"new_la{la}"] = {"score_calls": len(n["score_calls"])}
+    out["drain_volume"] = volume
 
     # 3) The crawl upsert (dedupe, removals, new rows, salary parse, description heal).
     for eightfold in (False, True):
@@ -925,7 +994,9 @@ def perf(src: Path, old: dict, new: dict, pg: str | None, scale: int, repeat: in
 
 def drain_perf(src: Path, old: dict, new: dict, pg: str | None, latency_scale: float) -> dict:
     """A full drain of the perturbed backlog with every LLM call taking a latency
-    replayed from the snapshot's llm_logs (× ``latency_scale``)."""
+    replayed from the snapshot's llm_logs (× ``latency_scale``). Replayed latencies
+    don't grow with the postings in a call, so they understate a pooled scoring call;
+    the live A/B (scripts/ab_test.py) measures that properly."""
     lat = real_latencies(src, latency_scale)
     out = {"latency_scale": latency_scale, "runs": {}}
     variants = [("baseline", old["matcher"], 0), ("new_la0", new["matcher"], 0),

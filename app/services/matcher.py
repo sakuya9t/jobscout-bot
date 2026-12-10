@@ -29,7 +29,13 @@ from ..models import Company, Interest, MatchResult, Position, Resume, Subscript
 from ..schemas import MatchSubScore, MatchVerdict
 from ..timeutil import utcnow
 from . import llm, scraper
-from .ollama_client import OllamaBudgetError, OllamaClient, OllamaError
+from .ollama_client import (
+    OllamaBudgetError,
+    OllamaClient,
+    OllamaError,
+    OllamaModelUnavailableError,
+    OllamaStopError,
+)
 from .salary import extract_salary
 
 log = logging.getLogger(__name__)
@@ -222,6 +228,11 @@ class RunResult:
     # progress is committed per batch and finalize leaves the queue row ``pending`` so
     # the next run continues. Prevents the drain being killed mid-run and stranded.
     time_exhausted: bool = False
+    # Set when scoring stopped because the provider no longer serves a configured model
+    # (retired or misspelled). Handled like budget_exhausted: no error-markers, and the
+    # drainer doesn't re-arm until the next reconcile, by which time the user may have
+    # picked another model.
+    model_unavailable: bool = False
     # False when score_to_completion couldn't acquire the score lock (another drain
     # is already working this user), so the caller can skip recording a snapshot.
     did_run: bool = True
@@ -418,7 +429,7 @@ def _filter_reply(call: Callable[[], str], positions: list[Position]) -> FilterV
     None)`` or ``({}, message)`` on a terminal error."""
     try:
         text = call()
-    except OllamaBudgetError:
+    except OllamaStopError:
         raise  # recoverable: let the run abort cleanly without poisoning postings
     except OllamaError as exc:
         log.warning("batch filter failed (%d postings): %s", len(positions), exc)
@@ -441,16 +452,17 @@ def _filtered_batches(
     requests the sequential loop sends. ``lookahead`` 0 calls inline, with no thread.
     Close the generator to stop: calls not yet started are cancelled, and one already
     in flight finishes in the background with its reply discarded. After a budget
-    error no later call is sent, exactly as the sequential loop stops there."""
+    error (or any other stop error) no later call is sent, exactly as the sequential
+    loop stops there."""
     pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="filter-ahead") if lookahead > 0 else None
     stop = threading.Event()
 
     def call_ahead(prompt: str) -> str:
-        if stop.is_set():  # an earlier call hit the budget, or the drain stopped
-            raise OllamaBudgetError("filter call skipped: the drain is stopping")
+        if stop.is_set():  # an earlier call hit a stop error, or the drain stopped
+            raise OllamaStopError("filter call skipped: the drain is stopping")
         try:
             return client.chat_text(FILTER_SYSTEM_PROMPT, prompt)
-        except OllamaBudgetError:
+        except OllamaStopError:
             stop.set()
             raise
 
@@ -846,7 +858,8 @@ def _score_postings(
     posting the model omits or garbles (so the pair isn't re-billed every run but is
     retried up to the limit), while the re-score writes nothing and lets its caller roll
     back to keep the user's prior score. Returns ``(persisted match ids, error or None)``;
-    raises ``OllamaBudgetError`` so the caller can stop cleanly without poisoning rows."""
+    raises ``OllamaStopError`` (exhausted budget, unavailable model) so the caller can
+    stop cleanly without poisoning rows."""
     if not positions:
         return [], None
 
@@ -860,10 +873,10 @@ def _score_postings(
             SYSTEM_PROMPT, prompt, schema,
             temperature=settings.score_temperature, seed=settings.score_seed,
         )
-    except OllamaBudgetError:
+    except OllamaStopError:
         # Recoverable — don't write error-markers, or these postings would be skipped
-        # until clear_failed_markers runs even after the user tops up. Propagate so the
-        # caller stops the run / keeps the prior score and reports it once.
+        # until clear_failed_markers runs even after the user tops up or switches model.
+        # Propagate so the caller stops the run / keeps the prior score and reports it.
         raise
     except OllamaError as exc:
         log.warning("scoring failed for %d posting(s): %s", len(positions), exc)
@@ -1092,9 +1105,12 @@ def score_to_completion(
     the run: when it's reached the drain stops between batches and sets
     ``res.time_exhausted`` — committed progress is kept and the backlog finishes on the
     next run. This is what lets the periodic cron split one huge backlog across runs
-    instead of being killed mid-drain (see services/evaluator.drain_queue). Also stops
-    and sets ``res.budget_exhausted`` if the Ollama quota runs out (no markers written,
-    so it re-scores once quota returns)."""
+    instead of being killed mid-drain (see services/evaluator.drain_queue). Filter
+    survivors waiting for a full scoring batch are scored before stopping, so the run
+    overshoots the deadline by at most one scoring call. Also stops, writing no markers,
+    if the Ollama quota runs out (``res.budget_exhausted``) or the provider no longer
+    serves a configured model (``res.model_unavailable``), so the postings re-score once
+    the cause is fixed."""
     res = res or RunResult()
     lock = _lock_for(_SCORE_LOCKS, user.id)
     if not lock.acquire(blocking=False):
@@ -1139,10 +1155,34 @@ def _score_locked(
     filter_model = filter_client.model  # the model name we tag filter-rejects with
     excluded = 0  # pairs dropped by an explicit exclude keyword (no LLM call)
 
+    def score_ready(interest: Interest, pool: list[Position], *, flush: bool) -> list[Position]:
+        """Stage 2 — score ``pool`` (filter survivors, in candidate order) in calls of
+        exactly ``score_batch_size`` postings, plus the partial remainder when ``flush``.
+        Returns the survivors still waiting for a full batch. Pooling across filter
+        batches is what keeps calls full: one filter batch passes ~2 postings."""
+        while len(pool) >= score_batch_size or (flush and pool):
+            batch, pool = pool[:score_batch_size], pool[score_batch_size:]
+            if any(sa_inspect(p).expired for p in batch):
+                # Survivors pooled from an already-committed filter batch: refresh them
+                # in one query instead of one SELECT each while building the prompt. The
+                # ids come from the identity keys: reading ``p.id`` would load each row.
+                _load_positions(db, [sa_inspect(p).identity[0] for p in batch])
+            match_ids, serr = _score_postings(
+                score_client, db, user, resume, interest, batch,
+                single=False, write_markers=True,
+            )
+            res.scored += len(match_ids)
+            res.match_ids.extend(match_ids)
+            if serr is not None:
+                res.add_error(serr)
+        return pool
+
     # Evaluate every active interest against the postings it hasn't been scored for.
     # Both LLM stages are batched. Every processed pair gets *some* MatchResult row
     # (score / filter-reject / exclude / error-marker), so the backlog strictly
-    # shrinks and the drain terminates.
+    # shrinks and the drain terminates. A survivor waiting in the pool has no row yet;
+    # if the run stops on a stop error before scoring it, it stays in the backlog and
+    # is filtered again next run.
     try:
         for interest in interests:
             if _past_deadline(deadline):
@@ -1162,6 +1202,7 @@ def _score_locked(
             id_batches = [
                 candidate_ids[i : i + batch_size] for i in range(0, len(candidate_ids), batch_size)
             ]
+            pool: list[Position] = []
             # Stage 1 — batched cheap relevance filter, running ahead of stage 2.
             with closing(_filtered_batches(
                 filter_client, interest, id_batches,
@@ -1170,8 +1211,12 @@ def _score_locked(
             )) as filtered:
                 for _ in id_batches:
                     # Stop cleanly at the run budget — the previous batch is already
-                    # committed, so the remaining backlog finishes on the next run.
+                    # committed, so the remaining backlog finishes on the next run. The
+                    # pooled survivors are scored first: their filter call is paid for,
+                    # and re-filtering them next run could reach a different verdict.
                     if _past_deadline(deadline):
+                        score_ready(interest, pool, flush=True)
+                        db.commit()
                         res.time_exhausted = True
                         return
                     batch, verdicts, ferr = next(filtered)
@@ -1181,45 +1226,46 @@ def _score_locked(
                             _persist_error_marker(db, user, resume, interest, pos, ferr)
                         db.commit()
                         continue
-                    survivors: list[Position] = []
                     for pos in batch:
                         matches, reason = verdicts[pos.id]
                         if not matches:
                             _persist_filter_reject(db, user, resume, interest, pos, reason, filter_model)
                             res.filtered += 1
                             continue
-                        survivors.append(pos)
-
-                    # Stage 2 — expensive resume<->role scoring for survivors only.
-                    for start in range(0, len(survivors), score_batch_size):
-                        score_batch = survivors[start : start + score_batch_size]
-                        match_ids, serr = _score_postings(
-                            score_client, db, user, resume, interest, score_batch,
-                            single=False, write_markers=True,
-                        )
-                        res.scored += len(match_ids)
-                        res.match_ids.extend(match_ids)
-                        if serr is not None:
-                            res.add_error(serr)
+                        pool.append(pos)
+                    pool = score_ready(interest, pool, flush=False)
                     # Commit per batch so the write lock is released between calls and
                     # partial progress (incl. markers) survives a crash mid-drain.
                     db.commit()
-    except OllamaBudgetError as exc:
-        # Quota ran out. Discard the half-processed batch (no markers written, so the
-        # remaining postings re-score automatically once quota is back), then surface
-        # one clear message. Earlier committed batches + exclude markers are kept.
-        res.budget_exhausted = True
+                score_ready(interest, pool, flush=True)
+                db.commit()
+    except OllamaStopError as exc:
+        # Quota ran out or the model is gone. Discard the half-processed batch (no
+        # markers written, so the remaining postings re-score automatically once the
+        # cause is fixed), then surface one clear message. Earlier committed batches +
+        # exclude markers are kept.
         db.rollback()
-        res.add_error(
-            "Ollama budget/quota appears to be exhausted, so scoring stopped early. "
-            "No results were lost — the remaining postings will be scored "
-            "automatically on the next run once your Ollama account has quota again. "
-            f"(Ollama said: {exc})"
-        )
+        if isinstance(exc, OllamaModelUnavailableError):
+            res.model_unavailable = True
+            res.add_error(
+                f"Scoring stopped early: the {exc}. Choose another model on the LLM "
+                "provider page. No results were lost — the remaining postings will be "
+                "scored on the next run after the model is changed."
+            )
+        else:
+            res.budget_exhausted = True
+            res.add_error(
+                "Ollama budget/quota appears to be exhausted, so scoring stopped early. "
+                "No results were lost — the remaining postings will be scored "
+                "automatically on the next run once your Ollama account has quota again. "
+                f"(Ollama said: {exc})"
+            )
 
     # Explain a "0 scored" outcome instead of leaving it silent (but not when we
-    # stopped early on a budget — there's simply more to do next run).
-    if res.scored == 0 and not res.budget_exhausted and not res.time_exhausted:
+    # stopped early on a budget, a missing model or the deadline — there's simply more
+    # to do next run).
+    stopped = res.budget_exhausted or res.model_unavailable or res.time_exhausted
+    if res.scored == 0 and not stopped:
         if res.filtered:
             res.add_error(
                 f"The relevance filter judged none of the {res.filtered} evaluated "
@@ -1473,6 +1519,13 @@ def rescore_position(
             res.scored += len(match_ids)  # 0 or 1: empty ⇒ a concurrent drain scored the pair
             res.match_ids.extend(match_ids)
         db.commit()
+    except OllamaModelUnavailableError as exc:
+        db.rollback()
+        res.model_unavailable = True
+        res.add_error(
+            f"The re-evaluation couldn't run: the {exc}. Your previous score is "
+            "unchanged. Choose another model on the LLM provider page, then try again."
+        )
     except OllamaBudgetError as exc:
         db.rollback()
         res.budget_exhausted = True

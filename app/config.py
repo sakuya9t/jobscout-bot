@@ -179,9 +179,13 @@ class Settings(BaseSettings):
     # scoring); at a run deadline up to this many already-sent filter calls are
     # discarded. 0 = fully sequential (filter, then score, then the next filter).
     score_filter_lookahead: int = 2
-    # Stage-2 scoring is also batched: after the cheap filter passes postings,
-    # one expensive request scores this many postings against the resume.
-    score_batch_size: int = 10
+    # Stage-2 scoring is also batched: postings that pass the cheap filter are pooled
+    # across filter batches and scored this many per expensive request (an interest's
+    # last call, or one at a run deadline, may hold fewer). The 2026-12 live A/B
+    # (ai-working-docs/perf-and-data-quality-measurement.md) found 5 scored within repeat
+    # noise of the old ~2-per-call batches at 30% fewer tokens; 10 moved more postings
+    # across the score cutoff and its calls took up to 188 s, past ``ollama_timeout``.
+    score_batch_size: int = 5
     # Scoring determinism. The same (resume, posting) pair used to swing 30+ points
     # between identical calls because the scoring model sampled stochastically. Run it
     # at temperature 0 with a fixed seed so a single sample is reproducible; the headline

@@ -46,8 +46,8 @@ never spin up more than N concurrent scorers.
    completion in the background** (no per-run cap); the dashboard shows how many
    positions are still being evaluated. Results are cached per resume *version*,
    so nothing is re-scored until the resume content actually changes.
-5. **Score (main model)** — your chosen **main model** scores surviving postings
-   in batches of `JOBSCOUT_SCORE_BATCH_SIZE`, returning structured output:
+5. **Score (main model)** — your chosen **main model** scores surviving postings,
+   pooled into batches of `JOBSCOUT_SCORE_BATCH_SIZE` (default 5), returning structured output:
    `matches_requirements`, `match_score` (0–100), `win_probability` (0–100),
    `reasoning`, `strengths[]`, `gaps[]`.
 6. **Report** — ranked by match score. The web dashboard always shows the top

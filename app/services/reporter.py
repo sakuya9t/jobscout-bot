@@ -708,7 +708,9 @@ def filter_items_by_company(items: list[dict], company_name: str | None) -> list
 # or config warning) — the matcher tags these with "Filtering failed"/"Scoring
 # failed", and budget/quota exhaustion names Ollama. Used to raise the dashboard's
 # "LLM requests failed" banner.
-_LLM_FAILURE_HINTS = ("filtering failed", "scoring failed", "ollama", "quota", "budget")
+_LLM_FAILURE_HINTS = (
+    "filtering failed", "scoring failed", "scoring stopped early", "ollama", "quota", "budget",
+)
 # An *incomplete/invalid batch* is a content-quality issue, not a provider/auth
 # failure: the request succeeded (HTTP 200, valid JSON) — the model just omitted or
 # malformed some postings' verdicts, and those pairs are retried up to

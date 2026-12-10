@@ -11,7 +11,7 @@ from sqlalchemy import select
 from app import models
 from app.db import session_scope
 from app.services import matcher
-from app.services.ollama_client import OllamaBudgetError, OllamaError
+from app.services.ollama_client import OllamaBudgetError, OllamaError, OllamaModelUnavailableError
 
 
 # ── LLM fakes (single-position batch scoring) ─────────────────────────────────
@@ -47,6 +47,13 @@ class BudgetClient:
 
     def chat_json(self, *a, **k):
         raise OllamaBudgetError("Ollama budget/quota exhausted (HTTP 402)")
+
+
+class ModelGoneClient:
+    model = "fake-gone"
+
+    def chat_json(self, *a, **k):
+        raise OllamaModelUnavailableError("model “fake-gone” is not available (HTTP 410)")
 
 
 class BoomClient:
@@ -335,6 +342,19 @@ def test_rescore_preserves_existing_score_on_budget_exhaustion():
         res = matcher.rescore_position(db, db.get(models.User, uid), db.get(models.Position, pid),
                                        client=BudgetClient())
         assert res.budget_exhausted and res.scored == 0 and res.errors
+    with session_scope() as db:
+        m = _matches(db, pid)[0]
+        assert m.match_score == 75 and m.model == "fake-old"
+
+
+def test_rescore_preserves_existing_score_when_the_model_is_gone():
+    with session_scope() as db:
+        uid, pid = _seed(db, score=75)
+    with session_scope() as db:
+        res = matcher.rescore_position(db, db.get(models.User, uid), db.get(models.Position, pid),
+                                       client=ModelGoneClient())
+        assert res.model_unavailable and not res.budget_exhausted and res.scored == 0
+        assert any("fake-gone" in e and "Choose another model" in e for e in res.errors)
     with session_scope() as db:
         m = _matches(db, pid)[0]
         assert m.match_score == 75 and m.model == "fake-old"
